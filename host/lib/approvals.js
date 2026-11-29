@@ -5,6 +5,15 @@ const MAX_PLAN_CHARS = 12_000
 const MAX_CUSTOM_CHARS = 4_000
 
 /**
+ * 手机从建卡到超时一次都没连上时，卡片不按响应窗口作废，改用这个间隔复查。
+ *
+ * 手机在息屏、切网、被系统回收时可能整段时间都不在线，而桌面那张卡还开着等。
+ * 这时把手机侧那张删掉，用户回来后既看不到卡也收不到任何提醒——「计划待审只在
+ * 电脑上有」就是这么来的。卡片本身很轻，保留到手机真的看到或桌面作答为止。
+ */
+const UNDELIVERED_RETRY_MS = 60_000
+
+/**
  * 桌面端没有真正作答时 waterfall 会落到这些兜底值上。它们不能算「有人在电脑上处理
  * 完了」，否则手机侧还开着的卡片会被一条没人看过的结果顶掉。
  */
@@ -138,6 +147,13 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
     entry.timer = null
   }
 
+  /** 手机侧的响应窗口：到点调用 expirePhone，过期判断集中在那一处。 */
+  function armTimer(entry, delayMs) {
+    if (entry.timer !== null) clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => expirePhone(entry.kind, entry, 'timeout'), delayMs)
+    entry.timer.unref?.()
+  }
+
   function runCleanup(entry) {
     try {
       entry.cleanup?.()
@@ -251,6 +267,13 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
   /** 手机侧过期或断开：只关手机，桌面还在看就继续等桌面。 */
   function expirePhone(kind, entry, reason) {
     if (!entry.phoneOpen) return
+    if (reason === 'timeout' && !entry.delivered && entry.desktop !== null) {
+      // 手机一秒都没看到过这张卡，桌面那张还在等人点：不作废，继续等手机来取。
+      // 它取到的那一刻（`GET /api/pending`）才开始计响应窗口。
+      logger?.debug?.('[mobile-bridge] undelivered card kept past its window; waiting for the phone')
+      armTimer(entry, Math.min(entry.timeoutMs, UNDELIVERED_RETRY_MS))
+      return
+    }
     closePhone(kind, entry, 'expired', reason, 'phone')
     if (entry.desktop !== null) return
     // 没有桌面分支：维持旧行为，把决定权交回 DSH（无桌面客户端时回报 unavailable）。
@@ -289,6 +312,9 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
       kind,
       createdAt: now,
       expiresAt: now + timeoutMs,
+      timeoutMs,
+      /** 手机是否真的收到过这张卡：没收到过的卡片不按响应窗口作废。 */
+      delivered: false,
       phoneOpen: true,
       resolved: false,
       value: undefined,
@@ -300,8 +326,7 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
       reject,
       ...fields
     }
-    entry.timer = setTimeout(() => expirePhone(kind, entry, 'timeout'), timeoutMs)
-    entry.timer.unref?.()
+    armTimer(entry, timeoutMs)
     return entry
   }
 
@@ -364,6 +389,7 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
       entry.cleanup = () => request.signal.removeEventListener('abort', onAbort)
     }
     approvals.set(entry.id, entry)
+    entry.delivered = phoneConnected()
     const payload = {
       id: entry.id,
       kind: 'approval',
@@ -428,6 +454,7 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
       entry.cleanup = () => request.signal.removeEventListener('abort', onAbort)
     }
     questions.set(entry.id, entry)
+    entry.delivered = phoneConnected()
     broadcast.broadcast('question.requested', {
       id: entry.id,
       kind: 'question',
@@ -471,6 +498,29 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
     if (validated.error !== undefined) return { ok: false, code: 'BAD_ANSWER', message: validated.error }
     settlePhone('question', entry, validated.answers, 'phone')
     return { ok: true }
+  }
+
+  /**
+   * 手机真的来取待办了（`GET /api/pending`）。
+   *
+   * 建卡时它可能根本不在线，此后这张卡一直挂着等它——`expirePhone` 不会因为
+   * 响应窗口走完就把它删掉。手机取到的那一刻才算「送达」，响应窗口也从这一刻
+   * 重新起算，`expiresAt` 一并推后，手机端的倒计时才是真的。
+   */
+  function markDelivered() {
+    const now = Date.now()
+    let changed = false
+    for (const map of [approvals, questions]) {
+      for (const entry of map.values()) {
+        if (entry.delivered) continue
+        entry.delivered = true
+        entry.expiresAt = now + entry.timeoutMs
+        armTimer(entry, entry.timeoutMs)
+        changed = true
+      }
+    }
+    if (changed) logger?.debug?.('[mobile-bridge] undelivered cards handed to the phone')
+    return changed
   }
 
   function pendingSnapshot() {
@@ -532,5 +582,5 @@ export function createApprovals({ ctx, broadcast, settings, logger, titleFor, on
     for (const entry of [...questions.values()]) finishDelegated('question', entry, 'disposed')
   }
 
-  return { resolveApproval, resolveQuestion, pendingSnapshot, revalidate, dispose, approvals, questions }
+  return { resolveApproval, resolveQuestion, pendingSnapshot, markDelivered, revalidate, dispose, approvals, questions }
 }

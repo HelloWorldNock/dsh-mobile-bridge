@@ -1,5 +1,6 @@
 package com.ts7.dshremote.data
 
+import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,6 +33,13 @@ object RunLog {
         synchronized(lock) {
             if (entries.size >= MAX_ENTRIES) entries.removeFirst()
             entries.addLast(line)
+        }
+        // 同一行也写到 logcat：真机排查时 `adb logcat -s DSHRemote` 就能看到，
+        // 不必先点开设置导出日志（进程被杀时内存里那份还会丢）。
+        when (level) {
+            "E" -> Log.e("DSHRemote", "$tag $message")
+            "W" -> Log.w("DSHRemote", "$tag $message")
+            else -> Log.i("DSHRemote", "$tag $message")
         }
     }
 

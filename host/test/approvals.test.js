@@ -217,7 +217,8 @@ test('rejects allow-always: only allow-once and reject are implemented', async (
 test('fails closed on timeout: nobody answers means unavailable, never allowed', async () => {
   // 审批超时必须是 fail-closed。这条最容易在改动 approval 逻辑时被写坏成「默认放行」，
   // 所以单独钉一条：超时后 waterfall 拿到的是 unavailable，且不会出现 allowed* 的结局。
-  const harnessed = harness({ desktop: false, timeouts: { approvalTimeoutMs: 40 } })
+  // timeoutOf 的合法下限是 1s，这里就取 1s，别让一条超时用例把整个套件拖两分钟。
+  const harnessed = harness({ desktop: false, timeouts: { approvalTimeoutMs: 1_000 } })
   const pending = harnessed.dispatch(
     'approval/request',
     { toolName: 'pwsh', callId: 'c-timeout', agent: { session: { id: 's-timeout' } } },
@@ -320,4 +321,66 @@ test('delegates pending cards when the last phone disconnects and no desktop is 
   harnessed.approvals.revalidate()
   assert.equal(await pending, 'unavailable')
   assert.deepEqual(harnessed.emitted.map((item) => [item.name, item.data.reason]), [['approval.closed', 'disconnected']])
+})
+
+function planRequest() {
+  return {
+    questions: [
+      {
+        id: 'q1',
+        question: 'Approve the plan?',
+        detail: '# Plan\n\n1. Build it',
+        options: [{ label: 'Approve' }, { label: 'Revise' }],
+        intent: { kind: 'plan-review', approve: 'Approve' }
+      }
+    ],
+    agent: { session: { id: 's1' } }
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+test('keeps a plan review the phone never received past its window', async () => {
+  // 真实现象：电脑上「计划待审」躺着，手机几小时后打开什么都没有。断点不是渲染，
+  // 而是手机侧那张卡按建卡时刻计窗口——手机整段时间不在线，窗口一过就被删掉，
+  // 之后 /api/pending 里再也拿不到，也没有任何提醒。没送到过的卡不该按窗口作废。
+  const harnessed = harness({ clients: false, timeouts: { planReviewTimeoutMs: 1_000 } })
+  const pending = harnessed.dispatch(
+    'user-questions/request',
+    planRequest(),
+    () => harnessed.forwardAndWait({ event: 'user-questions/request', request: planRequest() })
+  )
+  await sleep(1_300)
+  assert.equal(harnessed.approvals.pendingSnapshot().questions.length, 1, '手机没收到过的卡不能按窗口删掉')
+  assert.equal(harnessed.emitted.filter((item) => item.name === 'question.closed').length, 0)
+
+  // 手机终于上线来取：从这一刻起算响应窗口，expiresAt 一并推后。
+  assert.equal(harnessed.approvals.markDelivered(), true)
+  const [card] = harnessed.approvals.pendingSnapshot().questions
+  assert.ok(card.expiresAt - card.createdAt >= 1_000, '窗口应该从送达时刻重新起算')
+
+  await sleep(1_300)
+  assert.equal(harnessed.approvals.pendingSnapshot().questions.length, 0, '送达之后再超时才作废')
+  const closed = harnessed.emitted.filter((item) => item.name === 'question.closed')
+  assert.equal(closed.at(-1).data.reason, 'timeout')
+  assert.equal(closed.at(-1).data.answeredBy, 'phone')
+  void pending
+})
+
+test('still expires a plan review the phone already received', async () => {
+  // 反向护栏：手机在线时行为不变，窗口走完照旧作废（用户看见了没答就是没答）。
+  const harnessed = harness({ clients: true, timeouts: { planReviewTimeoutMs: 1_000 } })
+  const pending = harnessed.dispatch(
+    'user-questions/request',
+    planRequest(),
+    () => harnessed.forwardAndWait({ event: 'user-questions/request', request: planRequest() })
+  )
+  assert.equal(harnessed.approvals.pendingSnapshot().questions.length, 1)
+  await sleep(1_300)
+  assert.equal(harnessed.approvals.pendingSnapshot().questions.length, 0)
+  const closed = harnessed.emitted.filter((item) => item.name === 'question.closed')
+  assert.equal(closed.at(-1).data.reason, 'timeout')
+  void pending
 })

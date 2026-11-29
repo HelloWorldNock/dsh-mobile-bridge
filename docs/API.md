@@ -71,7 +71,7 @@
 | POST | `/api/sessions/:id/permission` | **`{preset:string}`**（取值见 `/api/permission-presets`：`read-only` / `workspace-write` / `danger-full-access` / `auto`）→ `{current}`；写 `{value}` 会得到 `permission/bad-request` 400「缺少 preset」 |
 | POST | `/api/sessions/:id/plan` | **`{active:boolean}`**（不是 `{plan:true}`；用错字段返回 `plan/bad-request` 400「active 必须是布尔值」）→ `{active,status}` |
 | POST | `/api/subscribe` \| `/api/unsubscribe` | `{sessionId}` 订阅流 |
-| GET | `/api/pending` | `{approvals:[...], questions:[...]}` |
+| GET | `/api/pending` | `{approvals:[...], questions:[...]}`；**取一次就当作「已送达」**：此前手机一直没连上、因而没送到过的卡片不会按响应窗口作废，被这次请求拿到之后才开始计 `expiresAt` |
 | POST | `/api/approvals/:id` | `{action:'allow-once'\|'reject'}` → `{ok, outcome}`；**`allow-always` 尚未实现**，传它会得到 400 `BAD_ACTION`（见 R27） |
 | POST | `/api/questions/:id` | `{answers:[{id,selected:[],custom?}]}` |
 | GET | `/api/events` | SSE（Bearer 设备 token；peer 403） |

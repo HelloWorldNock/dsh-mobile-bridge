@@ -88,7 +88,9 @@ object Alerts {
     fun question(context: Context, hostId: String, hostLabel: String, question: PendingQuestion) {
         val title = question.sessionTitle?.takeIf { it.isNotBlank() } ?: "DSH 任务"
         val body = if (question.planReview) {
-            "计划待审阅，点按查看并批准"
+            // 通知栏里只写「计划待审阅」看不出是哪份计划；带上计划正文的第一个 # 标题，
+            // 息屏状态下不用点进去也能判断这是不是要批的那一份。
+            question.planTitle()?.let { "计划待审阅：$it" } ?: "计划待审阅，点按查看并批准"
         } else {
             question.questions.firstOrNull()?.question ?: "DSH 需要你的选择"
         }
@@ -254,4 +256,17 @@ object Alerts {
             // ignore
         }
     }
+}
+
+/**
+ * 计划正文是 markdown，第一个 `# 标题` 就是 DSH 卡片上那一行计划名（DSH 要求计划
+ * 必须以一级标题开头）。取不到就返回 null，通知退回通用文案。
+ */
+private fun PendingQuestion.planTitle(): String? {
+    val line = plan
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { it.startsWith("# ") && it.length > 2 }
+        ?: return null
+    return line.removePrefix("# ").trim().take(60).ifBlank { null }
 }

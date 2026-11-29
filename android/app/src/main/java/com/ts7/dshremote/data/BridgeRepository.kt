@@ -366,7 +366,8 @@ class BridgeRepository(
                 val info = clientFor(endpoint, token, probeTimeout(endpoint.kind)).info()
                 if (matches(runtime, info)) return endpoint
             } catch (failure: ApiException) {
-                if (failure.status == 401) return null
+                // 同 openEndpoint：别人的电脑混在候选里时会回 401，它不该终止整轮探测。
+                if (failure.status == 401) continue
             } catch (_: Throwable) {
                 // Try the next route.
             }
@@ -972,6 +973,7 @@ class BridgeRepository(
         val token = runtime.profile.token
         if (token.isBlank()) error("尚未配对")
         var last: Throwable? = null
+        var unauthorized: ApiException? = null
         for (endpoint in runtime.profile.candidates) {
             try {
                 val probe = clientFor(endpoint, token, probeTimeout(endpoint.kind))
@@ -981,12 +983,24 @@ class BridgeRepository(
                 }
                 return OpenedEndpoint(clientFor(endpoint, token, 15_000L), info, endpoint)
             } catch (failure: ApiException) {
-                if (failure.status == 401) throw failure
+                // 401 只说明「这个地址上的主机不认这台手机的 token」，不等于配对失效：
+                // 同网段的另一台电脑（它也跑着桥接）完全可能混进候选列表，排在真主机
+                // 前面。以前这里直接抛，导致第一个候选是别人的电脑时整台主机永远连不上
+                // ——手机显示「连接失败」，主机侧连一条 TCP 都收不到。继续试下一个地址，
+                // 只有所有候选都 401 才判定「配对已失效」。
+                if (failure.status == 401) {
+                    unauthorized = failure
+                    last = failure
+                    RunLog.warn("conn", "${endpoint.url} 拒绝了这个 token（401），换下一个地址")
+                    continue
+                }
                 last = failure
             } catch (failure: Throwable) {
                 last = failure
+                RunLog.warn("conn", "${endpoint.url} 探测失败：${failure.javaClass.simpleName} ${failure.message}")
             }
         }
+        if (unauthorized != null) throw unauthorized
         throw IOException("局域网和 Tailscale 地址均不可达", last)
     }
 

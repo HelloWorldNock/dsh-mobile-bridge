@@ -2,7 +2,7 @@
 
 > 这份表是「路线走到哪」的唯一索引：每一项给出**证据位置**与**层级口径**
 > （L1 已实现 / L2 已单测 / L3 已集成 / L4 已真机 / L5 已交付，定义见 [`TESTING.md`](TESTING.md)）。
-> 最近更新：0.9.20。
+> 最近更新：0.9.21。
 
 ## 阶段一：交付收口（R01–R10）
 
@@ -141,13 +141,35 @@ API 层已经脚本化（`node tools/acceptance.mjs`，13 项自动）。剩下�
   `if (res.headersSent)` 的兜底以前静默 end，现在会打 error 日志——这次就是靠它定位的。
   新增回归用例 `event stream delivers hello and stays open`。
 
+### 计划待审在手机上凭空消失（0.9.21 修）
+
+真实现场：电脑上弹着 plan-review 卡片，手机上既没有通知也没有卡片。查运行中的桥接确认两件事：
+那台手机最后一次请求是 14 小时前（`bridge.log` 里 `phone stream detached` 之后就再没连上），
+而卡片也不在 `/api/pending` 里了。
+
+- 断点：手机侧的响应窗口从**建卡时刻**起算，`planReviewTimeoutMs` 默认 180 秒，到点 `expirePhone`
+  就把卡片从待办里删掉；桌面分支还开着，所以只有手机这一侧静悄悄地丢了。手机晚 3 分钟回来也拿不到。
+- 修法：条目带 `delivered`；没送达过的卡片在窗口走完时**不作废**，改用 60 秒复查继续等；
+  `GET /api/pending` 调 `markDelivered()`，从这一刻起才算送达并重新计时（`expiresAt` 一并推后）。
+  已送达的卡片行为不变。
+- 手机端顺带把计划标题带进通知正文（取计划正文第一个 `# 标题`），锁屏也能看出是哪一份计划。
+- 同一条链上还有第二个断点：那台手机**根本连不上这台电脑**（`48123` 只有 LISTEN、设备最后在线停在 04:14）。
+  `adb` 查到的真因是三层叠加——候选地址里混进了同网段另一台电脑（108）和手机自己的地址（107）；
+  `openEndpoint` 遇到第一个候选回 401 就整台主机放弃；而那台主机存下来的 token 是空的（`IllegalStateException 尚未配对`），
+  UI 只写「连接失败」。修法：401 只跳过该候选（全部 401 才算配对失效）、候选失败原因写进 `RunLog` 并同时输出到 logcat。
+  真机重新配对后 `已连接（lan）`，主机 `paired 24117RK2CC app 0.9.21`。
+- 回归：`approvals.test.js` 新增两条（未送达不超时 / 已送达照旧超时）；同文件那条超时用例的
+  `approvalTimeoutMs` 从 40 改成 1000（`timeoutOf` 下限就是 1s，旧值实际等 120 秒），套件 124s → 5s。
+- 端到端：`node tools/acceptance.mjs --only A7 --approvals --keep` 通过（planReview 卡、计划 1692 字），
+  同一秒手机 logcat 出现 `notify … 计划待审阅`，`dumpsys notification` 里通知确实在。
+
 ```
-host      : 27 模块 / 186 例（185 过 + 1 集成用例默认跳过）
+host      : 27 模块 / 192 例（191 过 + 1 集成用例默认跳过）
 android   : 55 例
 门禁      : `node tools/gates.mjs` → **8 通过 / 0 失败 / 6 需人工**
             （G01 包一致 · G02 测试含 G07/G08 · G03 语法 · G05 签名 · G13 字段契约 ·
              G14 路由契约 · G15 凭据契约 · G12 发布信息；
              需人工：G06/G09/G10/G11 真机 + G04b Release 构建待私钥）
-构建      : assembleDebug 成功（versionCode 36，ABI 三包）；assembleRelease 待私钥后再验
-发布      : 最新 v0.9.20（GitHub Release 含 tgz / 三包 APK / tsnode / SHA256SUMS）
+构建      : assembleDebug 成功（versionCode 42，ABI 三包）
+发布      : 最新 v0.9.21（GitHub Release 含 tgz / 三包 APK / tsnode / SHA256SUMS）
 ```

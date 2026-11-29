@@ -415,6 +415,8 @@ export function createSessionRoutes(api) {
     }
 
     if (method === 'GET' && path === '/api/pending') {
+      // 手机真的来取了：此前没送到过的卡片从现在开始计响应窗口，不再按建卡时刻过期。
+      approvals.markDelivered()
       sendJson(res, 200, approvals.pendingSnapshot())
       return true
     }
