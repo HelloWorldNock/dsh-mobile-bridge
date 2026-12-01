@@ -62,7 +62,15 @@ object HostStore {
         return listOf(migrated)
     }
 
-    fun save(context: Context, hosts: List<PairedHost>) = save(SecureStorage.store(context), hosts)
+    /**
+     * 0.9.22（SEC-04）：写入只走加密存储。Keystore 不可用时拒绝落盘并返回 false，
+     * 原因由 [SecureStorage.lastError] 带进设置页——不悄悄把 token 写成明文。
+     */
+    fun save(context: Context, hosts: List<PairedHost>): Boolean {
+        val store = SecureStorage.writer(context) ?: return false
+        save(store, hosts)
+        return true
+    }
 
     fun save(store: KeyValueStore, hosts: List<PairedHost>) {
         store.putString(KEY_HOSTS, JsonConfig.json.encodeToString(hosts))
@@ -72,7 +80,12 @@ object HostStore {
 
     fun activeId(store: KeyValueStore): String? = store.getString(KEY_ACTIVE)
 
-    fun setActive(context: Context, id: String?) = setActive(SecureStorage.store(context), id)
+    /** @return false 表示加密存储不可用、这次没写进去（内存里的状态仍然有效）。 */
+    fun setActive(context: Context, id: String?): Boolean {
+        val store = SecureStorage.writer(context) ?: return false
+        setActive(store, id)
+        return true
+    }
 
     fun setActive(store: KeyValueStore, id: String?) {
         store.putString(KEY_ACTIVE, id)

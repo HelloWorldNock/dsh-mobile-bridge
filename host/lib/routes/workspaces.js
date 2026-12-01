@@ -7,6 +7,9 @@
  *
  * 约定：本模块**不做鉴权**（身份已在 server 里解析完），只拿到 `api` 里那些
  * 已经收口过的能力；抛 `BridgeError` 由 server 的统一 catch 映射成 HTTP。
+ *
+ * 0.9.22（SEC-02）：组内成员（Peer）只能看到协作工作区里的条目，且不能新建工作区——
+ * 之前 peer 能枚举整机所有工作区路径，等于把不再协作范围内的目录结构也给出去了。
  */
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
@@ -20,29 +23,42 @@ import { cleanFolderName, toEpochMillis } from '../services/format.js'
  * @param {() => object[]} api.workspaceList
  * @param {() => string|null} api.workspaceRoot
  * @param {() => Set<string>} api.archivedSessionIdSet
+ * @param {(identity: object, dir: string) => boolean} api.peerVisible
+ * @param {(identity: object, message: string) => void} api.assertOwnerOnly
  * @param {{supports:(n:string)=>boolean, resolveByPath:(p:string)=>Promise<any>, create:(p:string,t?:string)=>Promise<any>}} api.workspaces
- * @returns {(ctx: {req: any, res: any, url: URL, method: string, path: string}) => Promise<boolean>} 处理了就返回 true
+ * @returns {(ctx: {req: any, res: any, url: URL, method: string, path: string, identity: object}) => Promise<boolean>} 处理了就返回 true
  */
 export function createWorkspaceRoutes(api) {
-  return async function handleWorkspaceRoutes({ req, res, url, method, path }) {
+  return async function handleWorkspaceRoutes({ req, res, url, method, path, identity }) {
     if (path === '/api/workspaces' && method === 'GET') {
+      const isPeer = identity?.kind === 'peer'
       const archives = api.archivedSessionIdSet()
+      // 归档会话不参与分组：App 按 sessionIds 归组，留着它只会得到空分组。
+      const visible = api.workspaceList().filter((workspace) => api.peerVisible(identity, workspace?.path))
+      const visibleSessionIds = new Set()
+      for (const workspace of visible) {
+        for (const sessionId of workspace.sessionIds ?? []) visibleSessionIds.add(sessionId)
+      }
       api.sendJson(res, 200, {
-        root: api.workspaceRoot(),
-        // 归档会话不参与分组：App 按 sessionIds 归组，留着它只会得到空分组。
-        workspaces: api.workspaceList().map((workspace) => ({
+        // 默认工作区根目录是 Owner 的本机路径，对 Peer 没有意义，也不必透露。
+        root: isPeer ? null : api.workspaceRoot(),
+        workspaces: visible.map((workspace) => ({
           id: workspace.id,
           path: workspace.path,
           title: workspace.title,
           updatedAt: toEpochMillis(workspace.updatedAt),
           sessionIds: (workspace.sessionIds ?? []).filter((sessionId) => !archives.has(sessionId))
         })),
-        archivedSessionIds: [...archives]
+        // Peer 只拿到自己可见工作区里的归档 id，避免泄露协作范围外的会话标识。
+        archivedSessionIds: isPeer
+          ? [...archives].filter((sessionId) => visibleSessionIds.has(sessionId))
+          : [...archives]
       })
       return true
     }
 
     if (path === '/api/workspaces' && method === 'POST') {
+      api.assertOwnerOnly(identity, '组内成员不能新建工作区，请在自己的机器上建好再派任务')
       const root = api.workspaceRoot()
       if (root === null) {
         throw new BridgeError(

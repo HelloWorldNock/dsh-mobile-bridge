@@ -2,7 +2,7 @@
 
 > 这份文档是两端唯一的接口依据。改 `host/lib/server.js` 的路由或字段时同步改这里；
 > `README.md` 只保留摘要并指向本文。
-> 实测基准：0.9.0，`host` 19→21 个模块、122 个用例。
+> 实测基准：0.9.22，`host` 27 个模块、207 个用例（206 过 + 1 条集成用例默认跳过）；Android 93 例。
 
 ## 1. 传输与鉴权分层
 
@@ -11,7 +11,7 @@
 | 公开 | 无 | `/health`、`/api/discovery`、`POST /api/pair`、`POST /api/group/join` | 各自限流/一次性约束 |
 | loopback | 无（仅 127.0.0.1/::1） | `/api/setup/*`，写操作还要 `x-dsh-csrf` | `setup/forbidden` 403、`setup/csrf` 403 |
 | 设备 | `Authorization: Bearer dshm_...` | 其余全部内容接口 | `auth/unauthorized` 401 |
-| 绑定组 | `Authorization: Bearer dshg_...` | `POST /api/group/hello` + 组内协作内容接口；**读不到** `/api/events`、`/api/logs` | 401 / `auth/forbidden` 403 |
+| 绑定组 | `Authorization: Bearer dshp_...`（成员凭据，一成员一把；0.9.21 的 `dshg_` 迁移后只作入站兼容） | `POST /api/group/hello` + 组内协作内容接口，**且只能访问协作工作区内的资源**；读不到 `/api/events`、`/api/logs`、`/api/pending` | 401 / `auth/forbidden` 403 / `collab/forbidden` 403 / `collab/no-workspace` 403 |
 
 - 设备 token 与组密钥互不替代：`/api/group/hello` 只认组密钥，设备 token 打过去是 401。
 - 手机侧 token 由 `POST /api/pair` 用 6 位配对码换取；服务端只存 SHA-256，撤销后立即失效。
@@ -32,8 +32,8 @@
 | GET | `/health` | `{ok,version,deviceId}` |
 | GET | `/api/discovery` | 与 UDP 发现应答同内容，供 NAT 中继查询 |
 | POST | `/api/pair` | `{code, installId?, deviceName?, model?, appVersion?}` → `{token, deviceId, ...}` |
-| POST | `/api/group/join` | `{code, baseUrl, deviceId, name?, version?, collabRoot?, collabWorkspaceId?}` → 组密钥 |
-| POST | `/api/group/hello` | 组内握手：`{code, baseUrl, deviceId, name?, version?, selfBaseUrl?}`；只认组密钥，**不认设备 token**（新 PC 拿到密钥前的唯一入口） → 组密钥 + 成员表 |
+| POST | `/api/group/join` | `{code, baseUrl, deviceId, name?, version?, collabRoot?, collabWorkspaceId?}` → `{token, secret, groupId, members[], peers[]}`；`token` 是**这把成员凭据**（只代表调用方自己），`secret` 是同值的兼容字段（0.9.21 客户端读它） |
+| POST | `/api/group/hello` | 组内握手：空 body；`Bearer` 必须是**成员凭据**（0.9.21 迁移前的共享密钥按摘要仍可入站），**不认设备 token** → `{groupId, deviceId, version, port, endpoints, collabRoot, peers[], members[]}`；`members[].tokenHash` 是各成员凭据的摘要，供 peer 之间互认 |
 
 ### 3.2 面板（loopback + CSRF）
 
@@ -49,7 +49,15 @@
 | POST | `/api/setup/reset` | 重置：撤销全部设备并轮换配对码 |
 | POST | `/api/setup/update` | `{force?:boolean}`（`true` 时忽略缓存/节流立即重查）→ `{ok, update}` |
 
-### 3.3 内容（设备 token 或组密钥）
+### 3.3 内容（设备 token 或成员凭据）
+
+> **组内成员（Peer）的资源边界**（0.9.22 / SEC-02）：只能访问 `collabRoot` 内的会话与文件。
+> 列表按每条会话的 `cwd` 过滤；其余按 `sessionId` 的接口（详情、历史、图片、prompt、cancel、
+> rename、permission、plan、archive/unarchive、delete）越界一律 `collab/forbidden`；
+> 会话没有可判定的 `cwd` 时同样拒绝。**没配置协作工作区时一律 `collab/no-workspace`**。
+> `/api/pending`、`/api/approvals/:id`、`/api/questions/:id`、`/api/subscribe`、`/api/unsubscribe`、
+> `/api/group/invite`、`/api/group/link`、`POST /api/workspaces` 对 Peer 一律 403——
+> 审批、提问与组设置只属于机主。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -146,7 +154,7 @@ prompt 派发失败会清掉刚建的空会话并返回 `session/prompt-failed`�
 | `permission/` | `bad-request`(400) `unknown`(400) `unavailable`(501) |
 | `plan/` | `bad-request`(400) `unavailable`(501) |
 | `group/` | `unavailable`(503) `not-ready`(503) `bad-invite`(400) `invite-expired`(410) `invite-locked`(429) `rate-limited`(429) `bad-url`(400) `bad-peer`(400) `unreachable` `join-failed` |
-| `collab/` | `no-group`(400) `unknown-peer`(404) `not-found`(404) `forbidden`(403) `bad-request`(400) `too-large`(413) `unavailable`(503) `unreachable` `peer-error` |
+| `collab/` | `no-workspace`(403) `no-group`(400) `unknown-peer`(404) `not-found`(404) `forbidden`(403) `bad-request`(400) `too-large`(413) `unavailable`(503) `unreachable` `peer-error` |
 | `setup/` | `forbidden`(403) `csrf`(403) `bad-request`(400) `bad-root`(400) `bad-workspace`(400) `not-found`(404) |
 | 其他 | `request/bad-json` `request/too-large`(413) `method/not-allowed`(405) `not-found`(404) `image/not-found`(404) `image/unavailable`(404\|503) `subscribe/bad-request` `update/unavailable` `tailscale/unavailable`(503) |
 

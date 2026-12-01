@@ -61,4 +61,31 @@ class SecureStorageTest {
         assertEquals(0, SecureStorage.migrate(plain, secure))
         assertTrue(secure.snapshot().isEmpty())
     }
+
+    /** 写不进去的存储（Keystore 抖动 / 只读）：用来验证"写失败就别删明文"。 */
+    private class ReadOnlyStore : KeyValueStore {
+        override fun getString(key: String, fallback: String?): String? = fallback
+        override fun putString(key: String, value: String?) = Unit
+        override fun getBoolean(key: String, fallback: Boolean): Boolean = fallback
+        override fun putBoolean(key: String, value: Boolean) = Unit
+    }
+
+    @Test
+    fun `keeps the plaintext copy when the secure write silently fails`() {
+        val plain = InMemoryKeyValueStore(
+            mapOf(
+                HostStore.KEY_ACTIVE to "HOSTA@48123",
+                HostStore.KEY_LEGACY_TOKEN to "dshm_old"
+            )
+        )
+
+        val moved = SecureStorage.migrate(plain, ReadOnlyStore())
+
+        // 0.9.22（SEC-04）：加密侧没写进去就不能删明文——旧实现无论写没写成功都删，
+        // Keystore 抖动时会直接把配对记录丢掉。
+        assertEquals(0, moved)
+        assertEquals("HOSTA@48123", plain.getString(HostStore.KEY_ACTIVE))
+        assertEquals("dshm_old", plain.getString(HostStore.KEY_LEGACY_TOKEN))
+        assertTrue(SecureStorage.lastError != null)
+    }
 }

@@ -217,7 +217,7 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
     const token = header.slice('Bearer '.length).trim()
     const device = auth.authenticate(token)
     if (device !== undefined) return { kind: 'phone', device }
-    if (group !== null && group.secretMatches(token)) {
+    if (group !== null && group.tokenMatches(token)) {
       return { kind: 'peer', device: { id: `peer:${state.deviceId}`, name: `peer:${state.hostName}` } }
     }
     throw new BridgeError('auth/unauthorized', '设备未配对或已被撤销', 401)
@@ -412,12 +412,45 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
   }
 
   /**
+   * 组内成员（Peer）的资源边界根。
+   *
+   * 没配置协作工作区时**直接拒绝**，而不是"不限"：0.9.21 之前 `collabRoot === null` 等于
+   * 对所有 peer 全开放，组密钥一旦外流就是整机权限。白名单没设不等于没有边界。
+   */
+  function peerScopeRoot() {
+    const root = collabRoot()
+    if (root === null) {
+      throw new BridgeError(
+        'collab/no-workspace',
+        '本机还没有配置协作工作区，组内成员不能访问任何会话或文件；请先在面板「手机远控 → 协作工作区」里选一个目录',
+        403
+      )
+    }
+    return root
+  }
+
+  /** 目录是否落在协作根内：列表过滤和逐条断言共用同一判定。 */
+  function peerInScope(dir) {
+    const root = collabRoot()
+    if (root === null) return false
+    if (typeof dir !== 'string' || dir.trim() === '') return false
+    const rel = relative(root, resolve(dir))
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  }
+
+  /** 列表过滤：手机（Owner）看全部，Peer 只看协作根内的。 */
+  function peerVisible(identity, dir) {
+    if (identity?.kind !== 'peer') return true
+    return peerInScope(dir)
+  }
+
+  /**
    * 组密钥派来的任务只能落在协作工作区之内。
    * 文件接口早就锁在协作目录里，如果建会话不锁，对端等于绕过白名单在任意目录跑 agent。
    */
   function assertPeerWorkspace(identity, request) {
     if (identity?.kind !== 'peer') return
-    if (collabRoot() === null) return
+    peerScopeRoot()
     if (typeof request.workspaceId === 'string' && request.workspaceId !== '') {
       const found = workspaceList().find((workspace) => workspace?.id === request.workspaceId)
       if (found === undefined || typeof found.path !== 'string' || found.path === '') {
@@ -426,13 +459,30 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
       assertInCollabRoot(resolve(found.path))
       return
     }
-    if (typeof request.cwd === 'string' && request.cwd !== '') assertInCollabRoot(resolve(request.cwd))
+    if (typeof request.cwd === 'string' && request.cwd !== '') {
+      assertInCollabRoot(resolve(request.cwd))
+      return
+    }
+    throw new BridgeError('collab/forbidden', '组内成员只能在协作工作区里建会话：请带 cwd 或 workspaceId', 403)
   }
 
+  /**
+   * 已有会话的资源归属校验：Peer 只能碰协作根里的会话。
+   * 没有 cwd 的会话无法判定归属，对 Peer 一律拒绝（宁可拒错，不放行不可判定的资源）。
+   */
   function assertPeerSession(identity, summary) {
     if (identity?.kind !== 'peer') return
-    if (collabRoot() === null) return
-    if (typeof summary?.cwd === 'string' && summary.cwd !== '') assertInCollabRoot(resolve(summary.cwd))
+    peerScopeRoot()
+    if (typeof summary?.cwd !== 'string' || summary.cwd === '') {
+      throw new BridgeError('collab/forbidden', '这个会话没有可判定的工作目录，组内成员不能访问', 403)
+    }
+    assertInCollabRoot(resolve(summary.cwd))
+  }
+
+  /** 只有 Owner（手机 / 本机面板）能做的事：Peer 一律拒绝。 */
+  function assertOwnerOnly(identity, message) {
+    if (identity?.kind !== 'peer') return
+    throw new BridgeError('auth/forbidden', message, 403)
   }
 
   async function setupState() {
@@ -525,6 +575,8 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
     attachmentsService,
     assertPeerWorkspace,
     assertPeerSession,
+    peerVisible,
+    assertOwnerOnly,
     state,
     // SSE 的 hello 帧要报版本；拆分路由时漏了这一项，导致 /api/events 一连上就抛
     // ReferenceError 被静默 end（手机端表现为「已连接/连接中」反复跳）。
@@ -545,6 +597,8 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
     advertisedBaseUrl,
     absoluteDir,
     assertInCollabRoot,
+    peerScopeRoot,
+    assertOwnerOnly,
     listWorkspaceFiles,
     resolveWorkspaceFile,
     mediaTypeFor
@@ -577,7 +631,9 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
     workspaceList,
     workspaceRoot,
     archivedSessionIdSet,
-    workspaces
+    workspaces,
+    peerVisible,
+    assertOwnerOnly
   })
 
   async function route(req, res) {
@@ -657,7 +713,8 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
           discoveryPort: config.discoveryPort,
           addresses: lanAddresses(),
           endpoints: allEndpoints(),
-          workspaceRoot: workspaceRoot(),
+          // 组内成员不需要（也不该拿到）本机的默认工作区目录：那是 Owner 的落盘路径。
+          workspaceRoot: identity.kind === 'peer' ? null : workspaceRoot(),
           clients: broadcast.count()
         },
         device: { id: device.id, name: device.name },
@@ -682,7 +739,7 @@ export function createBridgeServer({ config, state, auth, broadcast, hub, approv
       return
     }
 
-    if (await workspaceRoutes({ req, res, url, method, path })) return
+    if (await workspaceRoutes({ req, res, url, method, path, identity })) return
 
 
 

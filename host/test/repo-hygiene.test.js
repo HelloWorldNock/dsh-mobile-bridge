@@ -65,3 +65,27 @@ test('no key material or password note is tracked by git', async () => {
   )
   assert.deepEqual(offenders, [], `这些密钥类文件被 git 跟踪了，必须从索引里移除：\n${offenders.join('\n')}`)
 })
+
+test('no tracked text file embeds a live bridge credential', async () => {
+  // 0.9.22（SEC-04）：`.tmp/devtest-token.txt` 里躺过一把真实的设备 token。
+  // 这里扫「像真凭据的串」：前缀 + 32 位以上 base64url。文档里的 `dshm_...` 占位符不匹配。
+  const { execFileSync } = await import('node:child_process')
+  const tracked = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const pattern = /\b(?:dshm|dshg|dshp)_[A-Za-z0-9_-]{32,}/g
+  const offenders = []
+  for (const file of tracked) {
+    if (!TEXT_EXT.has(extname(file))) continue
+    const text = readFileSync(join(REPO, file), 'utf8')
+    const hit = text.match(pattern)
+    if (hit !== null) offenders.push(`${file}: ${hit[0].slice(0, 12)}…`)
+  }
+  assert.deepEqual(offenders, [], `这些文件里出现疑似真实凭据（需轮换后清理）：\n${offenders.join('\n')}`)
+})
+
+test('runtime residue directories never get tracked', async () => {
+  // `.tmp/`（调试残留、明文 token）与 `host/.tsnet-state/`（tailnet 节点状态）都只属于本机。
+  const { execFileSync } = await import('node:child_process')
+  const tracked = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const offenders = tracked.filter((file) => /(^|\/)\.tmp\//.test(file) || /(^|\/)\.tsnet-state\//.test(file))
+  assert.deepEqual(offenders, [], `运行期残留不应入库：\n${offenders.join('\n')}`)
+})

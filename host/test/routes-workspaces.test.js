@@ -15,6 +15,12 @@ function makeApi(overrides = {}) {
     ],
     workspaceRoot: () => 'F:\\root',
     archivedSessionIdSet: () => new Set(['s2']),
+    // SEC-02：Peer 只看协作根里的工作区，且不能新建工作区。
+    peerVisible: (identity, dir) => (identity?.kind !== 'peer' ? true : dir === 'F:\\work'),
+    assertOwnerOnly: (identity, message) => {
+      if (identity?.kind !== 'peer') return
+      throw Object.assign(new Error(message), { code: 'auth/forbidden', status: 403 })
+    },
     workspaces: {
       supports: () => true,
       resolveByPath: async () => undefined,

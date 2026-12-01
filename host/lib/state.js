@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import os from 'node:os'
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
@@ -90,12 +90,19 @@ function normalizeState(raw) {
           }))
       : [],
     group:
-      raw.group !== null && typeof raw.group === 'object' && typeof raw.group.id === 'string' && typeof raw.group.secret === 'string'
+      raw.group !== null && typeof raw.group === 'object' && typeof raw.group.id === 'string'
         ? {
             id: raw.group.id,
             name: typeof raw.group.name === 'string' ? raw.group.name : '绑定组',
-            secret: raw.group.secret,
-            createdAt: typeof raw.group.createdAt === 'string' ? raw.group.createdAt : new Date().toISOString()
+            createdAt: typeof raw.group.createdAt === 'string' ? raw.group.createdAt : new Date().toISOString(),
+            ownerDeviceId: typeof raw.group.ownerDeviceId === 'string' ? raw.group.ownerDeviceId : null,
+            // 本机自己的成员凭据：必须可用（出站握手要拿它），但它只代表这一台机器。
+            selfToken: typeof raw.group.selfToken === 'string' ? raw.group.selfToken : '',
+            selfTokenHash: typeof raw.group.selfTokenHash === 'string' ? raw.group.selfTokenHash : '',
+            // 0.9.21 遗留的共享组密钥摘要：迁移后保留，让老成员的入站请求还能通过。
+            legacySecretHash: typeof raw.group.legacySecretHash === 'string' ? raw.group.legacySecretHash : null,
+            // 只在迁移窗口里出现：migrateGroupAuth 会把它换成 legacySecretHash 后清掉。
+            secret: typeof raw.group.secret === 'string' ? raw.group.secret : null
           }
         : null,
     peers: Array.isArray(raw.peers)
@@ -109,6 +116,8 @@ function normalizeState(raw) {
             version: typeof p.version === 'string' ? p.version : null,
             collabRoot: typeof p.collabRoot === 'string' ? p.collabRoot : null,
             collabWorkspaceId: typeof p.collabWorkspaceId === 'string' ? p.collabWorkspaceId : null,
+            // 对端成员凭据的摘要：校验入站请求用，拿不到原文。
+            tokenHash: typeof p.tokenHash === 'string' ? p.tokenHash : null,
             addedAt: typeof p.addedAt === 'string' ? p.addedAt : new Date().toISOString(),
             lastSeenAt: typeof p.lastSeenAt === 'string' ? p.lastSeenAt : null
           }))
@@ -130,6 +139,46 @@ function normalizeState(raw) {
       tailscaleStateDir: typeof settings.tailscaleStateDir === 'string' ? settings.tailscaleStateDir.trim() : ''
     }
   }
+}
+
+function digest(value) {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+
+/**
+ * 0.9.21 及更早把组密钥原文写进 `state.json`。这里做一次性迁移（SEC-01）：
+ *
+ * - `legacySecretHash`：旧共享密钥的摘要，保留它让 0.9.21 成员的入站请求仍然通过；
+ * - `selfToken` / `selfTokenHash`：本机自己的成员凭据（出站握手要能用，所以原文只代表本机）；
+ * - 删掉 `secret` 原文。
+ *
+ * 幂等：第二次跑不会再改任何字段。返回 true 表示有变化，调用方必须立刻落盘——
+ * 否则下次启动会生成新的 `selfToken`，对端看到的是一个不认识的成员。
+ */
+export function migrateGroupAuth(state) {
+  const group = state?.group
+  if (group === null || group === undefined) return false
+  let changed = false
+  if (typeof group.secret === 'string' && group.secret !== '') {
+    if (typeof group.legacySecretHash !== 'string' || group.legacySecretHash === '') {
+      group.legacySecretHash = digest(group.secret)
+    }
+    group.secret = null
+    changed = true
+  }
+  if (typeof group.selfToken !== 'string' || group.selfToken === '') {
+    group.selfToken = `dshp_${randomBytes(32).toString('base64url')}`
+    changed = true
+  }
+  if (typeof group.selfTokenHash !== 'string' || group.selfTokenHash === '') {
+    group.selfTokenHash = digest(group.selfToken)
+    changed = true
+  }
+  if (group.ownerDeviceId === undefined) {
+    group.ownerDeviceId = null
+    changed = true
+  }
+  return changed
 }
 
 export async function loadState(file = defaultStatePath()) {

@@ -187,7 +187,7 @@ export function UpdateCard({ version, update, busy, error, onCheck }) {
  * 只吃 `form` 与回调：改字段走 `onPatch(patch)`，保存走 `onSave()`，
  * 真正的 POST 与状态仍在 `PanelBody`。
  */
-export function BridgeSettingsCard({ workspaces, form, error, busy, saved, onPatch, onSave }) {
+export function BridgeSettingsCard({ workspaces, form, error, busy, saved, onPatch, onSave, bridgeBase, onBaseChange }) {
   return h(
     "div",
     { className: "dmb-card" },
@@ -274,6 +274,31 @@ export function BridgeSettingsCard({ workspaces, form, error, busy, saved, onPat
         onChange: (event) => onPatch({ workspaceRoot: event.target.value }),
       }),
     ),
+    // 面板连的是哪个端口：桥接端口可配（cordis.patch.yml 的 port），面板却只能靠约定 +
+    // 本地记住上一次成功连接的地址。留空就回到默认 48123。
+    bridgeBase === undefined
+      ? null
+      : h(
+          "div",
+          { className: "dmb-setting" },
+          h(
+            "div",
+            { className: "grow" },
+            h("div", { className: "name" }, "桥接地址"),
+            h(
+              "div",
+              { className: "hint" },
+              "面板要连的桥接端口。改过 port 之后在这里填 http://127.0.0.1:新端口 并保存；留空回到默认 48123。会记在本机浏览器里。",
+            ),
+          ),
+          h("input", {
+            className: "dmb-input",
+            style: { width: 300 },
+            placeholder: "http://127.0.0.1:48123",
+            value: bridgeBase,
+            onChange: (event) => onBaseChange && onBaseChange(event.target.value),
+          }),
+        ),
     h(
       "div",
       { className: "dmb-actions", style: { marginTop: 12 } },

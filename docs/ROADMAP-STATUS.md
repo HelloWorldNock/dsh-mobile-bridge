@@ -2,13 +2,13 @@
 
 > 这份表是「路线走到哪」的唯一索引：每一项给出**证据位置**与**层级口径**
 > （L1 已实现 / L2 已单测 / L3 已集成 / L4 已真机 / L5 已交付，定义见 [`TESTING.md`](TESTING.md)）。
-> 最近更新：0.9.21。
+> 最近更新：0.9.23。
 
 ## 阶段一：交付收口（R01–R10）
 
 | 编号 | 事项 | 状态 | 证据 |
 |---|---|---|---|
-| R01 | 修 `.gitignore`，测试入库 | ✅ | `git ls-files host/test` = 12 个（0.8.9 时的口径），`node --test` 可复跑 |
+| R01 | 修 `.gitignore`，测试入库 | ✅ | `git ls-files host/test` = 26 个（0.9.22 新增的 `host/test/state-migration.test.js` 还在工作区，入库后 27 个），其中含 1 条默认跳过的真实宿主集成用例；`node --test` 可复跑 |
 | R02 | 打包一致性门禁 | ✅ | `tools/verify-package.mjs`（递归比 `lib/**` SHA-256 + 三处版本号 + SHA256SUMS 对账） |
 | R03 | 重打包并逐项核对 | ✅ | 0.8.9 起每版都跑；抓到过 0.8.8 的 7 文件漂移 |
 | R04 | 统一超时 + 清理死提示 | ✅ | `state.js` 的 `TIMEOUT_DEFAULTS`（120/120/180），`index.js` 引用；启动日志改指侧栏面板 |
@@ -16,7 +16,7 @@
 | R06 | README + contrib | ✅ | 7 条路由、0.8.6–0.9.x 能力、删 `resync`、Windows 权限描述、五级口径；`contrib/` 跟到最新发布版 |
 | R07 | 三处升版 + Note | ✅ | 每版 `package.json` / `index.js` / `build.gradle.kts` 一致，`docs/RELEASE-*.md` 齐 |
 | R08 | 正式发布 | ✅ | v0.8.9 → v0.9.8 共 10 个 Release，资产含 tgz / 三包 APK / tsnode / SHA256SUMS |
-| R09 | 真机主链路验收 | ✅（A18 弃置） | API 层 **15 项自动**（含 A5 允许 / A5b 拒绝 / A7 计划审阅，需 `--approvals`）+ 真机 8 项全部实测通过（A9 图片全屏、A10 断线重连、A11/A12 局域网↔tailnet、A15 归档就地取消、A19 前台通知）；A18 NAT 虚拟机发现按用户决定**弃置**。明细见 [`ACCEPTANCE-DEVICE.md`](ACCEPTANCE-DEVICE.md) 与 [`ACCEPTANCE-RESULT-2026-11-18.md`](ACCEPTANCE-RESULT-2026-11-18.md) |
+| R09 | 真机主链路验收 | ✅（0.9.22 复测，A18 弃置） | **0.9.22 宿主 + 0.9.22 APK（REDMI K80）实测**：API 层 13 项自动全过 + A7 opt-in 通过；真机 **A9 图片全屏、A10 断线重连（4 s）、A11/A12 局域网↔tailnet（4–8 s）、A15 归档就地取消、A19 锁屏通知** 全部通过。A5/A5b 也已补测通过（临时切 `workspace-write`，`tools/a5-approval.ps1` 自动还原预设）；A6（桌面先答）也已补测通过（桌面点拒绝 → 卡片 44 秒后消失、越界写被拒）。**设备侧 7/7 全过**，A18 记 NOT_APPLICABLE。A18 记 NOT_APPLICABLE。记录：`docs/releases/v0.9.23/{DEVICE,COLLAB,NETWORK}-ACCEPTANCE.md`。明细见 [`ACCEPTANCE-DEVICE.md`](ACCEPTANCE-DEVICE.md) 与 [`ACCEPTANCE-RESULT-2026-11-18.md`](ACCEPTANCE-RESULT-2026-11-18.md) |
 | R10 | 最小 CI | ✅ | `.github/workflows/ci.yml`：`check.mjs` + `node --test` + 打包后过门禁 + `build-client --check` |
 
 ## 阶段二：可靠性强化（R11–R18）
@@ -24,7 +24,7 @@
 | 编号 | 事项 | 状态 | 证据 |
 |---|---|---|---|
 | R11 | 启动兼容性探针 | ✅ | `lib/compatibility-check.js`（必需/可选分级、签名用 `Function.length`），面板横幅 + `/api/setup/state.compatibility` |
-| R12 | Android P0 数据层测试 | ✅ L2 | `app/src/test` 55 例（配对记录/选路/待办合并/重连节奏/明文白名单/迁移/时间线折叠） |
+| R12 | Android P0 数据层测试 | ✅ L2 | `app/src/test` 93 例（配对记录/选路/待办合并/重连节奏/明文白名单/迁移/时间线折叠） |
 | R13 | 真实 DSH 契约用例 | ✅ L3 | `host/test/integration/prompt.test.js`（真 prompt → 历史落盘 → 归档），默认跳过 |
 | R14 | Android Keystore | ✅ L1+L2 | `SecureStorage`（EncryptedSharedPreferences + 迁移），**真机落盘待 R09** |
 | R15 | 网络安全配置 | ✅ L1 | `NetworkPolicy` + `network_security_config.xml`（公网明文即拒） |
@@ -43,31 +43,30 @@
 | R23 | `adapters/dsh/` 落地 | ✅ | 会话/工作区适配层，`server.js` 里 0 处直接摸宿主接口 |
 | R24 | API 契约文档 | ✅ | [`API.md`](API.md)：四层鉴权、路由表（含每个 body 的字段）、形状、12 类 SSE、60 个错误码；**G13/G14 守卫**保证「代码里读到的字段一定在文档里」且「代码里的路由与文档路由表双向一致」（`tools/check-api-doc.mjs` / `check-api-routes.mjs` + 两个测试） |
 | R25 | 文档单一事实源 | ✅ | [`API.md`](API.md) / [`INSTALL.md`](INSTALL.md) / [`TESTING.md`](TESTING.md) / [`SECURITY.md`](SECURITY.md) + README 文档地图 |
-| R26 | 签名 + ABI 拆分 | ◐（链路齐、密钥待你生成） | 拆分已生效（单包 65 → 34 MB）；签名链路 + `tools/make-keystore.ps1`（一条命令生成密钥与 properties）+ `tools/verify-apk-signature.ps1`（G05 门禁，已在 debug 包上证到 v1–v4 与 `CN=Android Debug`）。**私钥仍需你本地生成**：执行环境的安全策略把 `.jks` 与 `.p12` 都列为敏感路径，无法代生成。release 构建链路已实测：`assembleRelease` 成功产出三个**未签名**包（arm64 33.1 MB / x86_64 34.6 MB / universal 55.4 MB，versionCode 40），`aapt2` 确认 arm64 包只含 `arm64-v8a`、universal 含四 ABI，`apksigner` 报 `DOES NOT VERIFY / Missing META-INF/MANIFEST.MF`（证明确实未签，不是假签）|
+| R26 | 签名 + ABI 拆分 | ✅ | 拆分已生效（单包 65 → 34 MB）；签名链路是 `tools/make-keystore.ps1`（一条命令生成密钥与 properties）+ `tools/verify-apk-signature.ps1`（G05）。**0.9.20 起 release 三包已签名**：`dist/` 里 0.9.20 / 0.9.21 / 0.9.22 各有 arm64-v8a / x86_64 / universal 三个 release 包，`apksigner verify --print-certs` 实测三版同证书 `CN=TS7 DSH Remote`（SHA-256 `77fb15ff…960cb3`，三包一致）。`tools/verify-release.mjs`（G16）把「三包证书一致 + `package`/`versionName`/`versionCode` 等于本次版本」纳入发版硬门禁，v0.9.22 实测 19 项全过 |
 | R27 | always-allow / 模型切换 / fork / 子代理控制 | ⏸ | 路线本身标为低优先，等范围决策 |
 
 ## 发版方式（0.9.15 起）
 
 `node tools/release.mjs --version <v> --notes docs/RELEASE-<v>.md` 一条命令跑完
-bump → 打包 → 构建 → 哈希 → 四道门禁 → 提交/打 tag/推送 → GitHub Release；
+bump → 打包 → 构建 → 哈希 → 五道门禁（`verify-package` / `verify-apk-signature` / `verify-release` / `check.mjs` / `node --test`）→ 提交/打 tag/推送 → GitHub Release；
 `--dry-run` 只看计划，`--from <step>` 断点续跑；流程里含 `pointers` 一步（把 README/contrib/ROADMAP 的版本引用一并改掉）。v0.9.15 本身就是用它发的。
 
-## 为什么停在这里（两条硬阻塞 + 一条范围决策）
+## 为什么停在这里（一条硬阻塞 + 一条范围决策）
 
-三项都不是「还能再改改代码」能推进的：
+两项都不是「还能再改改代码」能推进的：
 
 | 阻塞 | 具体条件 | 已持续 | 需要你做什么 |
 |---|---|---|---|
-| R26 发布签名 | 本机执行环境禁止创建 `.jks`（安全策略命中 `secret.ext.jks`） | 从 R26 起 | 跑一次 `tools/make-keystore.ps1` |
-| R09 真机矩阵 | 本机没有 Android 设备/模拟器（`adb` 不存在，MuMu 未安装） | 从 R09 起 | 连一台真机，按下面清单逐项点按 |
+| ~~R26 发布签名~~ | **已解除**：0.9.20 起 release 三包以 `CN=TS7 DSH Remote` 签名并分发，G16 每版验签 | 从 R26 起 → 0.9.20 关闭 | 无需操作；只需离线保管好私钥与口令 |
+| R09 真机矩阵 | ~~本机没有 Android 设备~~ → 2026-12-01 已连 REDMI K80 复测，6/7 项通过；剩 A5/A6 与审批策略相关 | 已解除 | 若要补 A5：临时把宿主预设改成 `workspace-write` 再跑 `acceptance.mjs --only A5,A5b --approvals` |
 | R27 功能范围 | 路线本身标为低优先，需要你来定要不要做 | 从读路线起 | 一句话决定范围 |
 
-## 需要仓库主人做的两件事
+## 需要仓库主人做的事
 
-### 1. 生成发布私钥（R26 最后一步）
+### 1. 发布私钥（R26，已完成）
 
-我这边的执行环境禁止创建 `.jks`（安全策略命中 `secret.ext.jks`），所以只能把链路和门禁做到「一条命令可用」。
-在仓库根目录跑一次即可：
+0.9.20 起 release 三包都用同一把私钥签名（`CN=TS7 DSH Remote`，`apksigner` 与 G16 每版复核），所以这一步已经不需要再跑。只有换机器、或要重建签名链路时才用下面的命令重新生成：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/make-keystore.ps1
@@ -113,10 +112,10 @@ API 层已经脚本化（`node tools/acceptance.mjs`，13 项自动）。剩下�
 
 1. **R09 真机矩阵**：`tools/acceptance.mjs` 覆盖了 API 层（A7 计划审阅已自动化通过，A5 审批链路受宿主审批策略限制），剩下的 A9–A12/A15/A18/A19 需要一台真机
    （审批点按、图片全屏、断网/切网、锁屏通知、NAT 发现、彻底删除）。
-2. **R26 发布私钥**：跑一次 `tools/make-keystore.ps1` 即可（密钥与口令由它生成并写进已 gitignore 的位置）；我这边的执行环境禁止创建 `.jks`，所以只能把链路和门禁做到「一条命令可用」。
+2. ~~**R26 发布私钥**~~：**已完成**（0.9.20 起 release 三包已签名并分发，证书 `CN=TS7 DSH Remote`；0.9.22 起 G16 `tools/verify-release.mjs` 每版验签并核对版本号，见 R26 行）。
 3. ~~R22 剩余~~：已完成（九个区块组件化）。
 
-## 当前质量基线（0.9.16）
+## 当前质量基线（0.9.22）
 
 ### 宿主升级踩过的坑（DSH 0.2.2-rc.3，2026-11-17）
 
@@ -164,12 +163,12 @@ API 层已经脚本化（`node tools/acceptance.mjs`，13 项自动）。剩下�
   同一秒手机 logcat 出现 `notify … 计划待审阅`，`dumpsys notification` 里通知确实在。
 
 ```
-host      : 27 模块 / 192 例（191 过 + 1 集成用例默认跳过）
-android   : 55 例
-门禁      : `node tools/gates.mjs` → **8 通过 / 0 失败 / 6 需人工**
-            （G01 包一致 · G02 测试含 G07/G08 · G03 语法 · G05 签名 · G13 字段契约 ·
+host      : 27 模块 / 207 例（206 过 + 1 集成用例默认跳过）
+android   : 93 例
+门禁      : `node tools/gates.mjs` → **14 通过 / 0 失败 / 6 需人工**
+            （G01 包一致 · G02 测试含 G07/G08 · G03 语法 · G05 签名 · G16 发布物硬门禁 · G13 字段契约 ·
              G14 路由契约 · G15 凭据契约 · G12 发布信息；
-             需人工：G06/G09/G10/G11 真机 + G04b Release 构建待私钥）
-构建      : assembleDebug 成功（versionCode 42，ABI 三包）
-发布      : 最新 v0.9.21（GitHub Release 含 tgz / 三包 APK / tsnode / SHA256SUMS）
+             需人工：G06/G09/G10/G11 真机 + G04b Release 构建）
+构建      : assembleDebug 成功（versionCode 43，ABI 三包）
+发布      : 最新 v0.9.23（GitHub Release 含 tgz / 三包 APK / tsnode / SHA256SUMS）
 ```

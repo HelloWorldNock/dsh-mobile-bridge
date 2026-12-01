@@ -70,7 +70,7 @@ export function createConnectionRoutes(api) {
       }
       const header = req.headers.authorization
       const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : ''
-      if (!api.group.secretMatches(token)) throw new BridgeError('auth/unauthorized', '绑定组密钥不正确', 401)
+      if (!api.group.tokenMatches(token)) throw new BridgeError('auth/unauthorized', '组内凭据不正确', 401)
       api.sendJson(res, 200, {
         groupId: api.state.group?.id ?? null,
         name: api.state.group?.name ?? null,
@@ -81,7 +81,9 @@ export function createConnectionRoutes(api) {
         endpoints: api.allEndpoints(),
         collabRoot: api.collabRoot(),
         collabWorkspaceId: api.collabWorkspace()?.id ?? null,
-        peers: api.group.snapshot().peers
+        peers: api.group.snapshot().peers,
+        // 只发摘要：peer 之间据此互认，拿到摘要没有可用性。
+        members: api.group.members?.() ?? []
       })
       return true
     }
@@ -91,7 +93,8 @@ export function createConnectionRoutes(api) {
     const isCollabPath = path === '/api/collab/files' || path === '/api/collab/file'
     if (!isGroupPath && !isCollabPath) return false
 
-    api.requireIdentity(req)
+    const identity = api.requireIdentity(req)
+    const isPeer = identity?.kind === 'peer'
 
     if (method === 'GET' && path === '/api/group') {
       api.sendJson(res, 200, {
@@ -103,6 +106,8 @@ export function createConnectionRoutes(api) {
 
     // 手机端组队：同一部手机绑定过的电脑，由手机牵线组成同一个绑定组。
     if (method === 'POST' && path === '/api/group/invite') {
+      // 邀请码是"往这个组里放一台新机器"的凭据：只有机主（手机 / 面板）能发。
+      api.assertOwnerOnly(identity, '组内成员不能生成邀请码，请在机主的手机上操作')
       if (api.group === null || api.group === undefined) {
         throw new BridgeError('group/unavailable', '绑定组功能不可用', 503)
       }
@@ -118,6 +123,8 @@ export function createConnectionRoutes(api) {
     }
 
     if (method === 'POST' && path === '/api/group/link') {
+      // 让本机去加入别人的组同样只属于机主：组内成员不能把整台机器牵进另一个组。
+      api.assertOwnerOnly(identity, '组内成员不能修改绑定关系，请在机主的手机上操作')
       if (api.group === null || api.group === undefined) {
         throw new BridgeError('group/unavailable', '绑定组功能不可用', 503)
       }
@@ -134,6 +141,9 @@ export function createConnectionRoutes(api) {
     }
 
     if (method === 'GET' && path === '/api/collab/files') {
+      // 没配协作工作区时 assertInCollabRoot 是"不限"——对 Peer 必须显式拒绝，
+      // 否则组密钥可以列出任意目录（0.9.21 的洞）。
+      if (isPeer) api.peerScopeRoot()
       const dir = api.absoluteDir(url.searchParams.get('cwd'))
       api.assertInCollabRoot(dir)
       const since = Number(url.searchParams.get('since'))
@@ -142,6 +152,7 @@ export function createConnectionRoutes(api) {
     }
 
     if (method === 'GET' && path === '/api/collab/file') {
+      if (isPeer) api.peerScopeRoot()
       const dir = api.absoluteDir(url.searchParams.get('cwd'))
       api.assertInCollabRoot(dir)
       const { target, info } = api.resolveWorkspaceFile(dir, url.searchParams.get('path') ?? '')

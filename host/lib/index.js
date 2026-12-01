@@ -1,5 +1,5 @@
 import os from 'node:os'
-import { loadState, saveState, defaultStatePath, TIMEOUT_DEFAULTS } from './state.js'
+import { loadState, saveState, defaultStatePath, TIMEOUT_DEFAULTS, migrateGroupAuth } from './state.js'
 import { createAuth } from './auth.js'
 import { createBroadcaster, createSessionHub } from './events.js'
 import { createApprovals } from './approvals.js'
@@ -16,7 +16,7 @@ import { checkHostCompatibility, logCompatibility } from './compatibility-check.
 export const name = 'mobile-bridge'
 export const inject = ['sessionController', 'workspaceRegistry']
 
-const VERSION = '0.9.21'
+const VERSION = '0.9.23'
 // 超时默认值不在这里重复定义——见 state.js 的 TIMEOUT_DEFAULTS（120/120/180 s），
 // 配置里传了非法值时回落到同一组数，避免「面板显示 120 s、实际按 30 s 跑」这类偏差。
 const DEFAULTS = {
@@ -69,6 +69,16 @@ export function apply(ctx, config) {
   async function start() {
     const state = await loadState()
     const statePath = defaultStatePath()
+    // SEC-01：0.9.21 的明文组密钥换成摘要。改了必须立刻落盘，否则下次启动会换一把新凭据，
+    // 对端看到的就是一个不认识的成员。
+    if (migrateGroupAuth(state)) {
+      try {
+        await saveState(state, statePath)
+        logger.info?.('[mobile-bridge] group credentials migrated to hashed storage')
+      } catch (error) {
+        logger.error?.(`[mobile-bridge] 组凭据迁移落盘失败：${String(error?.message ?? error)}`)
+      }
+    }
     if (typeof raw.hostName === 'string' && raw.hostName.trim() !== '') state.hostName = raw.hostName.trim()
     if (typeof raw.phoneFirst === 'boolean') state.settings.phoneFirst = raw.phoneFirst
     if (typeof raw.discovery === 'boolean') state.settings.discovery = raw.discovery

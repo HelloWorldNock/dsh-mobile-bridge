@@ -1342,8 +1342,8 @@ class BridgeRepository(
                     if (runtime.activeSessionId != envelope.sessionId) return
                     runtime.timeline = envelope.records
                     runtime.streamText = ""
-                    envelope.records.lastOrNull { it.kind == "assistant" }?.text?.let {
-                        runtime.assistantTexts[envelope.sessionId] = it.take(4_000)
+                    SessionEvents.snapshotAssistantText(envelope.records)?.let {
+                        runtime.assistantTexts[envelope.sessionId] = it
                     }
                     syncSoon()
                 }
@@ -1374,16 +1374,16 @@ class BridgeRepository(
                 "assistant.delta" -> {
                     val envelope = JsonConfig.json.decodeFromString(DeltaEnvelope.serializer(), event.data)
                     val item = envelope.item ?: return
-                    if (item.phase != "delta" || item.kind != "text") return
-                    val text = item.text ?: return
+                    if (!SessionEvents.isStreamingText(item.phase, item.kind, item.text)) return
                     if (runtime.activeSessionId != envelope.sessionId) return
-                    runtime.streamText = (runtime.streamText + text).takeLast(12_000)
+                    runtime.streamText = SessionEvents.applyDelta(runtime.streamText, item.text.orEmpty())
                     syncSoon()
                 }
                 "session.added", "session.updated" -> {
                     val envelope = JsonConfig.json.decodeFromString(SessionEnvelope.serializer(), event.data)
-                    runtime.archivedSessionIds = runtime.archivedSessionIds - envelope.session.id
-                    runtime.sessions = SessionSyncManager.upsertSession(runtime.sessions, envelope.session)
+                    val upserted = SessionEvents.applyUpserted(runtime.sessions, runtime.archivedSessionIds, envelope.session)
+                    runtime.archivedSessionIds = upserted.archived
+                    runtime.sessions = upserted.items
                     runtime.detail = runtime.detail?.let {
                         if (it.session.id == envelope.session.id) it.copy(session = envelope.session) else it
                     }
@@ -1391,14 +1391,12 @@ class BridgeRepository(
                 }
                 "session.status" -> {
                     val envelope = JsonConfig.json.decodeFromString(StatusEnvelope.serializer(), event.data)
-                    val replacement = envelope.session
-                    runtime.sessions = if (replacement != null) {
-                        SessionSyncManager.upsertSession(runtime.sessions, replacement)
-                    } else {
-                        runtime.sessions.map {
-                            if (it.id == envelope.sessionId) it.copy(running = envelope.running) else it
-                        }
-                    }
+                    runtime.sessions = SessionEvents.applyStatus(
+                        runtime.sessions,
+                        envelope.sessionId,
+                        envelope.running,
+                        envelope.session
+                    )
                     runtime.detail = runtime.detail?.let { current ->
                         if (current.session.id == envelope.sessionId) {
                             current.copy(session = current.session.copy(running = envelope.running))
@@ -1413,32 +1411,34 @@ class BridgeRepository(
                 }
                 "session.activity" -> {
                     val envelope = JsonConfig.json.decodeFromString(SessionIdEnvelope.serializer(), event.data)
-                    runtime.sessions = SessionSyncManager.sortSessions(runtime.sessions.map {
-                        if (it.id == envelope.sessionId) it.copy(updatedAt = envelope.updatedAt) else it
-                    })
+                    runtime.sessions = SessionEvents.applyActivity(runtime.sessions, envelope.sessionId, envelope.updatedAt)
                     syncSoon()
                 }
                 "session.removed" -> {
                     val envelope = JsonConfig.json.decodeFromString(SessionIdEnvelope.serializer(), event.data)
-                    runtime.sessions = runtime.sessions.filterNot { it.id == envelope.sessionId }
-                    if (envelope.archived) {
-                        // 归档不是删除：记下 id，正在看的这个任务留在屏幕上，
-                        // 菜单会变成「取消归档」，用户不用回电脑就能把它放回来。
-                        runtime.archivedSessionIds = runtime.archivedSessionIds + envelope.sessionId
-                    } else if (runtime.activeSessionId == envelope.sessionId) {
+                    val removed = SessionEvents.applyRemoved(
+                        runtime.sessions,
+                        runtime.archivedSessionIds,
+                        envelope.sessionId,
+                        envelope.archived
+                    )
+                    runtime.sessions = removed.items
+                    runtime.archivedSessionIds = removed.archived
+                    // 归档不是删除：记下 id，正在看的这个任务留在屏幕上，
+                    // 菜单会变成「取消归档」，用户不用回电脑就能把它放回来。
+                    if (!envelope.archived && runtime.activeSessionId == envelope.sessionId) {
                         runtime.activeSessionId = null
                         runtime.pendingOpenSessionId = null
                         runtime.detail = null
                         runtime.timeline = emptyList()
                         runtime.streamText = ""
-                        runtime.assistantTexts.remove(envelope.sessionId)
                     }
                     if (!envelope.archived) runtime.assistantTexts.remove(envelope.sessionId)
                     sync()
                 }
                 "session.error" -> {
                     val envelope = JsonConfig.json.decodeFromString(SessionIdEnvelope.serializer(), event.data)
-                    runtime.error = envelope.message
+                    runtime.error = SessionEvents.applyError(runtime.error, envelope.message)
                     sync()
                 }
                 "approval.requested" -> {
@@ -1477,17 +1477,20 @@ class BridgeRepository(
                 "notice" -> {
                     val envelope = JsonConfig.json.decodeFromString(NoticeEnvelope.serializer(), event.data)
                     val kind = envelope.kind ?: return
-                    if (kind == "attention") {
-                        // 主机的提醒只是「回头看一眼队列」的信号，卡片本体还得从 /api/pending 拿。
-                        // 手机在前台时这条帧可能比 SSE 的 question.requested 先到，所以别在这里
-                        // 自己拼卡片，直接补一次刷新就好。
-                        RunLog.info("notice", "attention ${envelope.title.orEmpty()}")
-                        refreshPending(runtime.profile.id)
-                        refreshSessions(runtime.profile.id)
-                        return
+                    when (SessionEvents.noticeAction(kind)) {
+                        SessionEvents.NoticeAction.REFRESH_PENDING -> {
+                            // 主机的提醒只是「回头看一眼队列」的信号，卡片本体还得从 /api/pending 拿。
+                            // 手机在前台时这条帧可能比 SSE 的 question.requested 先到，所以别在这里
+                            // 自己拼卡片，直接补一次刷新就好。
+                            RunLog.info("notice", "attention ${envelope.title.orEmpty()}")
+                            refreshPending(runtime.profile.id)
+                            refreshSessions(runtime.profile.id)
+                            return
+                        }
+                        SessionEvents.NoticeAction.IGNORE -> return
+                        SessionEvents.NoticeAction.TURN -> Unit
                     }
                     val sessionId = envelope.sessionId ?: return
-                    if (kind != "turn-end" && kind != "turn-error") return
                     if (kind == "turn-end") {
                         envelope.text?.takeIf { it.isNotBlank() }?.let {
                             runtime.assistantTexts[sessionId] = it.take(4_000)
@@ -1515,9 +1518,7 @@ class BridgeRepository(
 
     private fun removeApproval(runtime: Runtime, id: String) {
         val before = runtime.pending
-        runtime.pending = runtime.pending.copy(
-            approvals = runtime.pending.approvals.filterNot { it.id == id }
-        )
+        runtime.pending = SessionEvents.withoutApproval(runtime.pending, id)
         runtime.pendingAddedAt.remove(id)
         if (before != runtime.pending) RunLog.info("pending", "审批已关闭 $id · ${runtime.label}")
         sync()
@@ -1525,16 +1526,18 @@ class BridgeRepository(
 
     private fun removeQuestion(runtime: Runtime, id: String) {
         val before = runtime.pending
-        runtime.pending = runtime.pending.copy(
-            questions = runtime.pending.questions.filterNot { it.id == id }
-        )
+        runtime.pending = SessionEvents.withoutQuestion(runtime.pending, id)
         runtime.pendingAddedAt.remove(id)
         if (before != runtime.pending) RunLog.info("pending", "提问已关闭 $id · ${runtime.label}")
         sync()
     }
 
     private fun persist() {
-        HostStore.save(appContext, runtimes.values.map { it.profile })
+        // 0.9.22（SEC-04）：加密存储不可用时 HostStore 会拒绝写入；这里只留一条诊断，
+        // 不静默——配对记录留在内存里，用户能在设置页看到原因。
+        if (!HostStore.save(appContext, runtimes.values.map { it.profile })) {
+            RunLog.warn("persist", "配对记录未能落盘：${SecureStorage.lastError ?: "加密存储不可用"}")
+        }
     }
 
     /**
@@ -1554,9 +1557,7 @@ class BridgeRepository(
     }
 
     private fun sync() {
-        if (activeId == null || !runtimes.containsKey(activeId)) {
-            activeId = runtimes.keys.lastOrNull()
-        }
+        activeId = StateProjection.resolveActiveId(activeId, runtimes.keys.toList())
         val active = activeRuntime()
         val hosts = runtimes.values.map { runtime ->
             HostSummary(
@@ -1595,8 +1596,7 @@ class BridgeRepository(
             activeSessionId = active?.activeSessionId,
             detail = active?.detail,
             activeArchived = active?.let { runtime ->
-                val id = runtime.activeSessionId ?: return@let false
-                id in runtime.archivedSessionIds
+                StateProjection.isActiveArchived(runtime.activeSessionId, runtime.archivedSessionIds)
             } ?: false,
             timeline = active?.timeline.orEmpty(),
             streamText = active?.streamText.orEmpty(),

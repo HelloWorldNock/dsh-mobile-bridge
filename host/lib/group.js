@@ -8,13 +8,12 @@ const HEARTBEAT_MS = 30_000
 const PEER_OFFLINE_MS = 90_000
 const FETCH_TIMEOUT_MS = 8_000
 
-function hashSecret(value) {
-  return createHash('sha256').update(value, 'utf8').digest()
-}
-
-function sameSecret(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false
-  return timingSafeEqual(hashSecret(a), hashSecret(b))
+/**
+ * 凭据摘要（hex）。`state.json` 里只存这个，不存可直接使用的原文——
+ * 组密钥泄露等于把整台机器的会话接口交出去（0.9.22 SEC-01）。
+ */
+export function hashToken(value) {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
 }
 
 function cleanText(value, max) {
@@ -96,6 +95,31 @@ export function createGroup({
     }
   }
 
+  /**
+   * 组内互看用的 peer 视图：多带一个 `tokenHash`。
+   * 只发摘要——对端拿它校验成员身份，拿到摘要本身没有可用性。
+   */
+  function peerWire(peer) {
+    return { ...peerPublic(peer), tokenHash: typeof peer.tokenHash === 'string' ? peer.tokenHash : null }
+  }
+
+  /** 成员凭据摘要表（含本机）：握手响应带上它，peer 之间才知道彼此的凭据摘要。 */
+  function members() {
+    if (state.group === null) return []
+    const list = []
+    const selfHash =
+      typeof state.group.selfTokenHash === 'string'
+        ? state.group.selfTokenHash
+        : typeof state.group.selfToken === 'string'
+          ? hashToken(state.group.selfToken)
+          : null
+    if (typeof selfHash === 'string') list.push({ deviceId: state.deviceId, tokenHash: selfHash })
+    for (const peer of state.peers) {
+      if (typeof peer.tokenHash === 'string') list.push({ deviceId: peer.deviceId, tokenHash: peer.tokenHash })
+    }
+    return list
+  }
+
   function snapshot() {
     return {
       group:
@@ -127,11 +151,15 @@ export function createGroup({
       return { ...snapshot(), invite: currentInvite() ?? rotateInvite() }
     }
     const label = cleanText(name, 40) || `${state.hostName} 的绑定组`
+    // 每台机器一把自己的成员凭据：组主密钥不再存在，也就没有"一份密钥=全组权限"的东西可泄露。
+    const selfToken = `dshp_${randomBytes(32).toString('base64url')}`
     state.group = {
       id: `grp_${randomBytes(5).toString('hex')}`,
       name: label,
-      secret: `dshg_${randomBytes(32).toString('base64url')}`,
-      createdAt: new Date(now()).toISOString()
+      createdAt: new Date(now()).toISOString(),
+      ownerDeviceId: state.deviceId,
+      selfToken,
+      selfTokenHash: hashToken(selfToken)
     }
     state.peers = []
     invite = null
@@ -176,7 +204,7 @@ export function createGroup({
     return true
   }
 
-  function upsertPeer({ deviceId, name, baseUrl, version = null, groupId = null, collabRoot = null, collabWorkspaceId = null }) {
+  function upsertPeer({ deviceId, name, baseUrl, version = null, groupId = null, collabRoot = null, collabWorkspaceId = null, tokenHash = null }) {
     const id = cleanText(deviceId, 64)
     const url = normalizeBaseUrl(baseUrl)
     if (id === '' || url === null) throw new BridgeError('group/bad-peer', '缺少对端的设备标识或地址', 400)
@@ -189,6 +217,8 @@ export function createGroup({
       existing.version = version
       if (typeof collabRoot === 'string') existing.collabRoot = collabRoot
       if (typeof collabWorkspaceId === 'string') existing.collabWorkspaceId = collabWorkspaceId
+      // 摘要只在明确给了新值时覆盖：gossip 里缺字段不能把已知凭据抹掉。
+      if (typeof tokenHash === 'string' && tokenHash !== '') existing.tokenHash = tokenHash
       return existing
     }
     const peer = {
@@ -199,6 +229,7 @@ export function createGroup({
       version,
       collabRoot: typeof collabRoot === 'string' ? collabRoot : null,
       collabWorkspaceId: typeof collabWorkspaceId === 'string' ? collabWorkspaceId : null,
+      tokenHash: typeof tokenHash === 'string' && tokenHash !== '' ? tokenHash : null,
       addedAt: new Date(now()).toISOString(),
       lastSeenAt: null
     }
@@ -213,19 +244,22 @@ export function createGroup({
     return before !== state.peers.length
   }
 
-  /** 对端用自己的邀请码加入：登记它，并把组密钥交给它。 */
+  /** 对端用自己的邀请码加入：登记它，并下发一把**只属于它**的成员凭据。 */
   function acceptJoin(
     { code, baseUrl, deviceId, name, version, collabRoot = null, collabWorkspaceId = null, selfCollabRoot = null, selfCollabWorkspaceId = null },
     ip
   ) {
     verifyInvite(code, ip)
+    // 一成员一凭据：本机只留摘要。对端拿到的原文只代表它自己，撤销就是删这一条。
+    const memberToken = `dshp_${randomBytes(32).toString('base64url')}`
     const peer = upsertPeer({
       deviceId,
       name,
       baseUrl: normalizeBaseUrl(baseUrl) ?? `http://${ip ?? '127.0.0.1'}:${resolvePort()}`,
       version,
       collabRoot: typeof collabRoot === 'string' ? collabRoot : null,
-      collabWorkspaceId: typeof collabWorkspaceId === 'string' ? collabWorkspaceId : null
+      collabWorkspaceId: typeof collabWorkspaceId === 'string' ? collabWorkspaceId : null,
+      tokenHash: hashToken(memberToken)
     })
     peer.lastSeenAt = new Date(now()).toISOString()
     persist()
@@ -233,7 +267,9 @@ export function createGroup({
     return {
       groupId: state.group.id,
       name: state.group.name,
-      secret: state.group.secret,
+      // `token` 是 0.9.22 起的正式字段；`secret` 保留给 0.9.21 客户端读取（值相同，权限只到它自己）。
+      token: memberToken,
+      secret: memberToken,
       deviceId: state.deviceId,
       hostName: state.hostName,
       port: resolvePort(),
@@ -241,7 +277,8 @@ export function createGroup({
       collabRoot: typeof selfCollabRoot === 'string' && selfCollabRoot !== '' ? selfCollabRoot : null,
       collabWorkspaceId:
         typeof selfCollabWorkspaceId === 'string' && selfCollabWorkspaceId !== '' ? selfCollabWorkspaceId : null,
-      peers: state.peers.map(peerPublic)
+      peers: state.peers.map(peerWire),
+      members: members()
     }
   }
 
@@ -276,14 +313,24 @@ export function createGroup({
       if (error instanceof BridgeError) throw error
       throw new BridgeError('group/unreachable', `无法连接对端：${String(error?.message ?? error)}`, 502)
     }
-    if (typeof payload.secret !== 'string' || typeof payload.groupId !== 'string') {
-      throw new BridgeError('group/join-failed', '对端返回的数据不完整', 502)
+    // 0.9.22 的对端下发 `token`；0.9.21 下发 `secret`（值同样是"只属于本机"的成员凭据）。
+    const credential =
+      typeof payload.token === 'string' && payload.token !== ''
+        ? payload.token
+        : typeof payload.secret === 'string'
+          ? payload.secret
+          : ''
+    if (credential === '' || typeof payload.groupId !== 'string') {
+      throw new BridgeError('group/join-failed', '对端没有下发成员凭据', 502)
     }
     state.group = {
       id: payload.groupId,
       name: cleanText(payload.name, 40) || '绑定组',
-      secret: payload.secret,
-      createdAt: new Date(now()).toISOString()
+      createdAt: new Date(now()).toISOString(),
+      ownerDeviceId: typeof payload.deviceId === 'string' ? payload.deviceId : null,
+      // 自己的凭据必须可用（要拿它去和 peer 握手），所以存原文；它不是"全组通用密钥"。
+      selfToken: credential,
+      selfTokenHash: hashToken(credential)
     }
     state.peers = []
     upsertPeer({
@@ -292,7 +339,8 @@ export function createGroup({
       baseUrl: target,
       version: payload.version ?? null,
       collabRoot: typeof payload.collabRoot === 'string' ? payload.collabRoot : null,
-      collabWorkspaceId: typeof payload.collabWorkspaceId === 'string' ? payload.collabWorkspaceId : null
+      collabWorkspaceId: typeof payload.collabWorkspaceId === 'string' ? payload.collabWorkspaceId : null,
+      tokenHash: typeof payload.selfTokenHash === 'string' ? payload.selfTokenHash : null
     })
     for (const peer of Array.isArray(payload.peers) ? payload.peers : []) {
       if (peer?.deviceId === state.deviceId || peer?.deviceId === payload.deviceId) continue
@@ -304,7 +352,8 @@ export function createGroup({
           baseUrl: peer.baseUrl,
           version: peer.version ?? null,
           collabRoot: typeof peer.collabRoot === 'string' ? peer.collabRoot : null,
-          collabWorkspaceId: typeof peer.collabWorkspaceId === 'string' ? peer.collabWorkspaceId : null
+          collabWorkspaceId: typeof peer.collabWorkspaceId === 'string' ? peer.collabWorkspaceId : null,
+          tokenHash: typeof peer.tokenHash === 'string' ? peer.tokenHash : null
         })
       } catch {
         // 缺地址的 gossip 条目直接丢弃
@@ -318,9 +367,37 @@ export function createGroup({
     return snapshot()
   }
 
-  function secretMatches(token) {
+  /**
+   * 组内凭据校验：把传入 token 算摘要，与「本机自留凭据 / 已知成员凭据 / 迁移保留的旧共享密钥
+   * 摘要」逐一定时安全比较。`state.json` 里没有全组通用的原文可偷。
+   */
+  function tokenMatches(token) {
     if (state.group === null) return false
-    return sameSecret(state.group.secret, token)
+    if (typeof token !== 'string' || token === '') return false
+    const digest = hashToken(token)
+    const candidates = new Set()
+    if (typeof state.group.selfTokenHash === 'string' && state.group.selfTokenHash !== '') {
+      candidates.add(state.group.selfTokenHash)
+    }
+    if (typeof state.group.legacySecretHash === 'string' && state.group.legacySecretHash !== '') {
+      candidates.add(state.group.legacySecretHash)
+    }
+    // 兼容：迁移前遗留的明文（只可能出现在内存里，normalizeState 会把它挪成摘要）。
+    if (typeof state.group.secret === 'string' && state.group.secret !== '') candidates.add(hashToken(state.group.secret))
+    for (const peer of state.peers) {
+      if (typeof peer.tokenHash === 'string' && peer.tokenHash !== '') candidates.add(peer.tokenHash)
+    }
+    let matched = false
+    for (const candidate of candidates) {
+      if (candidate.length !== digest.length) continue
+      if (timingSafeEqual(Buffer.from(candidate), Buffer.from(digest))) matched = true
+    }
+    return matched
+  }
+
+  /** 兼容 0.9.21 的调用点：语义与 `tokenMatches` 相同。 */
+  function secretMatches(token) {
+    return tokenMatches(token)
   }
 
   function peerOf(reference) {
@@ -338,13 +415,21 @@ export function createGroup({
   async function refresh() {
     if (refreshing || typeof fetchImpl !== 'function') return
     if (state.group === null || state.peers.length === 0) return
+    // 出站用自己的成员凭据（0.9.22）；迁移前的明文只在内存里出现，这里兜一下。
+    const credential =
+      typeof state.group.selfToken === 'string' && state.group.selfToken !== ''
+        ? state.group.selfToken
+        : typeof state.group.secret === 'string'
+          ? state.group.secret
+          : ''
+    if (credential === '') return
     refreshing = true
     try {
       for (const peer of [...state.peers]) {
         try {
           const response = await fetchImpl(`${peer.baseUrl}/api/group/hello`, {
             method: 'POST',
-            headers: { authorization: `Bearer ${state.group.secret}` },
+            headers: { authorization: `Bearer ${credential}` },
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
           })
           if (!response.ok) {
@@ -356,6 +441,13 @@ export function createGroup({
           if (typeof payload?.version === 'string') peer.version = payload.version
           if (typeof payload?.collabRoot === 'string') peer.collabRoot = payload.collabRoot
           if (typeof payload?.collabWorkspaceId === 'string') peer.collabWorkspaceId = payload.collabWorkspaceId
+          // 成员凭据摘要随握手同步：这样 peer 之间互相请求时不必共享任何原文。
+          for (const member of Array.isArray(payload?.members) ? payload.members : []) {
+            if (typeof member?.deviceId !== 'string' || typeof member?.tokenHash !== 'string') continue
+            if (member.deviceId === state.deviceId) continue
+            const known = state.peers.find((item) => item.deviceId === member.deviceId)
+            if (known !== undefined) known.tokenHash = member.tokenHash
+          }
           for (const other of Array.isArray(payload?.peers) ? payload.peers : []) {
             if (other?.deviceId === state.deviceId) continue
             if (state.peers.some((item) => item.deviceId === other?.deviceId)) continue
@@ -404,7 +496,9 @@ export function createGroup({
     rotateInvite,
     acceptJoin,
     joinRemote,
+    tokenMatches,
     secretMatches,
+    members,
     peerOf,
     upsertPeer,
     removePeer,

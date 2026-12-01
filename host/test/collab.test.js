@@ -10,7 +10,8 @@ const PEER = { deviceId: 'HOSTB', name: 'B 渲染机', baseUrl: 'http://10.0.0.2
 
 function harness(fetchImpl, { withGroup = true } = {}) {
   const group = {
-    group: withGroup ? { id: 'grp_1', name: 'g', secret: 'dshg_secret' } : null,
+    // SEC-01 之后：出站凭据是本机成员凭据 selfToken；secret 只为旧内存态兜底。
+    group: withGroup ? { id: 'grp_1', name: 'g', secret: 'dshg_legacy', selfToken: 'dshp_self' } : null,
     snapshot: () => ({ group: withGroup ? { id: 'grp_1' } : null, peers: withGroup ? [PEER] : [], invite: null }),
     peerOf: (reference) => (reference === 'HOSTB' || reference === 'B 渲染机' || reference === 'B' ? PEER : null)
   }
@@ -29,7 +30,7 @@ test('delegates a task to a peer and collects the reply plus artifacts', async (
   let polls = 0
   const fetchImpl = async (url, init) => {
     calls.push({ url, init })
-    assert.equal(init.headers.authorization, 'Bearer dshg_secret')
+    assert.equal(init.headers.authorization, 'Bearer dshp_self', '应当用成员凭据，而不是旧的共享组密钥')
     if (url === 'http://10.0.0.2:48123/api/sessions') {
       assert.equal(init.method, 'POST')
       assert.deepEqual(JSON.parse(init.body), {
@@ -170,7 +171,7 @@ test('surfaces peer errors and rejects unknown peers or missing prompts', async 
   )
 })
 
-test('refuses to call out without a group secret', async () => {
+test('refuses to call out without a member credential', async () => {
   const { collab } = harness(async () => ({ ok: true, status: 200, json: async () => ({}) }), { withGroup: false })
   await assert.rejects(
     () => collab.files({ peer: 'HOSTB', workspace: '/work/a' }),
@@ -248,7 +249,7 @@ test('falls back to the peer collab root when workspace is omitted', async () =>
     throw new Error(`unexpected ${url}`)
   }
   const group = {
-    group: { id: 'grp_1', name: 'g', secret: 'dshg_secret' },
+    group: { id: 'grp_1', name: 'g', selfToken: 'dshp_self' },
     snapshot: () => ({ group: { id: 'grp_1' }, peers: [peer], invite: null }),
     peerOf: () => peer,
     refresh: async () => {}
@@ -262,7 +263,7 @@ test('falls back to the peer collab root when workspace is omitted', async () =>
 test('refuses to delegate when no workspace is known', async () => {
   const peer = { ...PEER, collabRoot: null }
   const group = {
-    group: { id: 'grp_1', name: 'g', secret: 'dshg_secret' },
+    group: { id: 'grp_1', name: 'g', selfToken: 'dshp_self' },
     snapshot: () => ({ group: { id: 'grp_1' }, peers: [peer], invite: null }),
     peerOf: () => peer,
     refresh: async () => {}

@@ -78,11 +78,17 @@ function makeReact() {
     render(component, props) {
       cursor = 0
       return component(props ?? {})
+    },
+    /** 跑一遍收集到的 useEffect（等价于挂载后执行副作用）；返回它们的返回值。 */
+    flush() {
+      const pending = [...effects]
+      effects.length = 0
+      return pending.map((fn) => fn())
     }
   }
 }
 
-function loadBundle() {
+function loadBundle(options = {}) {
   const code = readFileSync(BUNDLE, 'utf8')
   const react = makeReact()
   const registered = []
@@ -106,7 +112,7 @@ function loadBundle() {
     throw new Error(`unexpected require: ${name}`)
   }
   const run = new Function('window', 'document', 'fetch', 'require', code)
-  run(fakeWindow, fakeDocument, () => Promise.reject(new Error('offline')), fakeRequire)
+  run(fakeWindow, fakeDocument, options.fetch ?? (() => Promise.reject(new Error('offline'))), fakeRequire)
   const module = registered[0]
   // __DMB_TEST__ 是在 factory 里挂的，光 load 不够，要真调一次 factory
   const exports = module.factory(fakeRequire)
@@ -150,6 +156,58 @@ test('PanelBody renders the offline state without throwing', () => {
   // 骨架：标题 + 关闭 + 桥接状态；离线时给出「桥接未运行」而不是白屏
   assert.match(text, /手机远控/, `期望标题在树里，实际：${text.slice(0, 200)}`)
   assert.match(text, /桥接|离线|没有响应/, `期望桥接状态文案，实际：${text.slice(0, 200)}`)
+})
+
+test('PanelBody renders the connected state and reads the port from BASE', async () => {
+  // 回归：0.9.24 改面板端口时曾把 \`BRIDGE_PORT\` 的声明删了却没改引用，
+  // 离线分支不会求值那一行，于是测试全绿、真机上一点「手机远控」就报
+  // 「BRIDGE_PORT is not defined」。这里把 /api/setup/state 喂进去、把 effect 跑完，
+  // 逼它渲染「已连接」分支。
+  const state = {
+    csrf: 'csrf-token',
+    port: 48123,
+    version: '0.9.22',
+    devices: [],
+    settings: { phoneFirst: true, discovery: true, approvalTimeoutMs: 120000, questionTimeoutMs: 120000, planReviewTimeoutMs: 180000, collabWorkspaceId: '', collabRoot: '', workspaceRoot: '' },
+    workspaces: [],
+    compatibility: { ok: true, problems: [], warnings: [], summary: 'ok' },
+    tailscale: null,
+    logs: { path: null, dropped: 0, error: null },
+    group: { group: null, peers: [], invite: null },
+    update: null
+  }
+  const { fakeWindow, react } = loadBundle({
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(state) })
+  })
+  const { PanelBody } = fakeWindow.__DMB_TEST__
+  react.reset()
+
+  // flush 返回 effect 的清理函数。先收集、后渲染：渲染一旦抛错（比如引用了未定义变量），
+  // finally 仍要能把轮询 interval 清掉，否则测试进程会一直挂着。
+  const cleanups = []
+  try {
+    react.render(PanelBody, { embedded: false, onClose: () => {} })
+    cleanups.push(...react.flush())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const tree = react.render(PanelBody, { embedded: false, onClose: () => {} })
+
+    // Status 的文案是 props.text：flatten 只看 children，所以这里连 props 一起收。
+    const texts = (function collect(node, out = []) {
+      if (node === null || typeof node !== 'object') return out
+      if (Array.isArray(node)) {
+        for (const child of node) collect(child, out)
+        return out
+      }
+      for (const value of Object.values(node.props ?? {})) if (typeof value === 'string') out.push(value)
+      for (const child of node.children ?? []) collect(child, out)
+      return out
+    })(tree).join(' ')
+
+    assert.match(texts, /桥接运行中/, `期望已连接文案，实际：${texts.slice(0, 200)}`)
+    assert.match(texts, /48123/, '端口应当来自 BASE，而不是写死/未定义')
+  } finally {
+    for (const cleanup of cleanups) if (typeof cleanup === 'function') cleanup()
+  }
 })
 
 test('SidebarAction renders the footer button', () => {
@@ -410,6 +468,47 @@ test('BridgeSettingsCard patches only the touched field, in the right units', ()
   }
 })
 
+
+test('BridgeSettingsCard exposes a bridge-base field only when the panel passes one', () => {
+  globalThis.h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  try {
+    const changes = []
+    const form = {
+      phoneFirst: true,
+      discovery: true,
+      approvalTimeoutMs: 120_000,
+      questionTimeoutMs: 120_000,
+      planReviewTimeoutMs: 180_000,
+      collabWorkspaceId: '',
+      collabRoot: '',
+      workspaceRoot: ''
+    }
+    const baseProps = { workspaces: [], form, error: '', busy: '', saved: '', onPatch: () => {}, onSave: () => {} }
+
+    // 不传 bridgeBase 时不出现这一块：老宿主 / 未接线的调用方渲染结果不变。
+    assert.equal(flatten(BridgeSettingsCard({ ...baseProps })).join(' ').includes('桥接地址'), false)
+
+    const card = BridgeSettingsCard({ ...baseProps, bridgeBase: 'http://127.0.0.1:48200', onBaseChange: (value) => changes.push(value) })
+    assert.match(flatten(card).join(' '), /桥接地址/)
+
+    const find = (node, out = []) => {
+      if (node === null || typeof node !== 'object') return out
+      if (Array.isArray(node)) {
+        for (const child of node) find(child, out)
+        return out
+      }
+      if (node.type === 'input' && node.props.placeholder === 'http://127.0.0.1:48123') out.push(node)
+      for (const child of node.children ?? []) find(child, out)
+      return out
+    }
+    const input = find(card)[0]
+    assert.equal(input.props.value, 'http://127.0.0.1:48200')
+    input.props.onChange({ target: { value: 'http://127.0.0.1:48300' } })
+    assert.deepEqual(changes, ['http://127.0.0.1:48300'])
+  } finally {
+    delete globalThis.h
+  }
+})
 
 test('GroupCard renders both states and wires the five actions', () => {
   globalThis.h = (type, props, ...children) => ({ type, props: props ?? {}, children })

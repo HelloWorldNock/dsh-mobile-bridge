@@ -3,17 +3,20 @@ package com.ts7.dshremote.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.ts7.dshremote.data.DirectRequest
 import com.ts7.dshremote.data.HostStore
+import com.ts7.dshremote.data.RunLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
+/**
+ * 通知上的「允许一次 / 拒绝」。
+ *
+ * 0.9.22（SEC-03）：请求统一走 [DirectRequest]，与 BridgeClient 共用同一套
+ * [com.ts7.dshremote.data.NetworkPolicy] 判定；以前这里自建 OkHttpClient，
+ * 绕过了明文策略。失败原因现在会进 RunLog（设置页可导出），不再静默。
+ */
 class ApprovalActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(Alerts.EXTRA_ID) ?: return
@@ -31,29 +34,25 @@ class ApprovalActionReceiver : BroadcastReceiver() {
                 val hosts = HostStore.load(appContext)
                 val host = hosts.firstOrNull { it.id == hostId }
                     ?: hosts.firstOrNull { it.id == HostStore.activeId(appContext) }
-                if (host != null && host.baseUrl.isNotBlank() && host.token.isNotBlank()) {
-                    resolvedHostId = host.id
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(8, TimeUnit.SECONDS)
-                        .readTimeout(8, TimeUnit.SECONDS)
-                        .build()
-                    val body = """{"action":"$action"}"""
-                        .toRequestBody("application/json; charset=utf-8".toMediaType())
-                    val request = Request.Builder()
-                        .url("${host.baseUrl}/api/approvals/${URLEncoder.encode(id, "UTF-8")}")
-                        .header("Authorization", "Bearer ${host.token}")
-                        .post(body)
-                        .build()
-                    client.newCall(request).execute().use { response ->
-                        // The phone UI reconciles from SSE; nothing else to do here.
-                    }
+                if (host == null) {
+                    RunLog.error(TAG, "通知动作找不到对应主机（hostId=${hostId ?: "null"}），请打开 App 重新配对")
+                    return@launch
                 }
-            } catch (_: Exception) {
-                // Keep the notification; the user can retry from the app.
+                resolvedHostId = host.id
+                DirectRequest.approve(host.baseUrl, host.token, id, action).onFailure { error ->
+                    // 卡片留在通知栏，用户还可以在 App 里重试。
+                    RunLog.error(TAG, "审批回填失败（${host.label}）：${error.message.orEmpty()}")
+                }
+            } catch (error: Exception) {
+                RunLog.error(TAG, "审批回填异常：${error.javaClass.simpleName} ${error.message.orEmpty()}")
             } finally {
                 resolvedHostId?.let { Alerts.cancelApproval(appContext, it, id) }
                 pending.finish()
             }
         }
+    }
+
+    private companion object {
+        const val TAG = "notify-approval"
     }
 }

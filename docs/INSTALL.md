@@ -79,9 +79,11 @@ keyAlias=…
 keyPassword=…
 ```
 
-- 文件存在 → `assembleRelease` 用 `signingConfigs.release` 签名；
-- 文件不存在 → 仍产出未签名 release 包（用来验证拆分体积），`apksigner verify` 会报
-  `Missing META-INF/MANIFEST.MF`，属于预期；
+- 文件存在 → `assembleRelease` 用 `signingConfigs.release` 签名；**0.9.20 起 `dist/` 里的三包都是已签名的**；
+- 文件不存在 → 仍产出未签名 release 包（只用来验证 ABI 拆分体积），`apksigner verify` 会报
+  `Missing META-INF/MANIFEST.MF`；这种包**不能**对外发；
+- 三包签名/版本号由 `node tools/verify-release.mjs`（门禁 G16）逐项校验：必需产物齐全、
+  `SHA256SUMS` 恰好覆盖、三包同一证书、`package/versionName/versionCode` 对得上；
 - 自建密钥（一条命令）：
 
 ```powershell
@@ -112,6 +114,8 @@ ABI 拆分（`splits { abi { include("arm64-v8a", "x86_64"); isUniversalApk = tr
 
 ## 4. 升级
 
+> 升级前先备份 `state.json`、0.9.21→0.9.22 的组凭据迁移、回滚步骤：见 [UPGRADE.md](UPGRADE.md)。
+
 | 场景 | 动作 |
 |---|---|
 | 升级 host 插件 | 覆盖 `host/`（或换 tgz）→ **完整重启 DSH** → `/health` 版本已变 → 面板无兼容性横幅 |
@@ -131,6 +135,8 @@ ABI 拆分（`splits { abi { include("arm64-v8a", "x86_64"); isUniversalApk = tr
 `host/bin/tsnode-<平台>-<架构>` 走 Release 附件，源码安装先跑 `tools/build-tsnode.ps1`。
 
 ## 6. 排障速查
+
+> 完整的三分钟定位法、错误码含义与提问模板见 [DIAGNOSTICS.md](DIAGNOSTICS.md)。
 
 | 现象 | 处理 |
 |---|---|

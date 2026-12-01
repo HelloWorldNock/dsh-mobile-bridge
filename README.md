@@ -80,10 +80,14 @@ docs/                 契约与流程：API / SECURITY / RELEASE-* / STAGE*/CLOS
 | 接口字段、错误码、SSE 事件 | [`docs/API.md`](docs/API.md) |
 | 凭据/角色/授权边界 | [`docs/SECURITY.md`](docs/SECURITY.md) |
 | 路线整体进度（R01–R27 逐项状态） | [`docs/ROADMAP-STATUS.md`](docs/ROADMAP-STATUS.md) |
-| 每轮改了什么、验证到哪一级 | [`docs/STAGE2-2026-11-17.md`](docs/STAGE2-2026-11-17.md)、[`docs/CLOSEOUT-0.8.9.md`](docs/CLOSEOUT-0.8.9.md)、[`docs/RELEASE-0.9.21.md`](docs/RELEASE-0.9.21.md) |
-| 装、配对、升级、排障 | [docs/INSTALL.md](docs/INSTALL.md) |
+| 每轮改了什么、验证到哪一级 | [`docs/STAGE2-2026-11-17.md`](docs/STAGE2-2026-11-17.md)、[`docs/CLOSEOUT-0.8.9.md`](docs/CLOSEOUT-0.8.9.md)、[`docs/RELEASE-0.9.23.md`](docs/RELEASE-0.9.23.md) |
+| 装、配对、构建 | [docs/INSTALL.md](docs/INSTALL.md) |
+| 升级、状态迁移、回滚 | [docs/UPGRADE.md](docs/UPGRADE.md) |
+| 排障：日志在哪、错误码含义、提问模板 | [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md) |
+| 支持什么、不支持什么 | [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) |
 | 门禁、测试分层、发版动作 | [docs/TESTING.md](docs/TESTING.md) |
-| 真机怎么验 | [docs/ACCEPTANCE-0.8.9.md](docs/ACCEPTANCE-0.8.9.md) |
+| 真机怎么验 | [docs/ACCEPTANCE-0.8.9.md](docs/ACCEPTANCE-0.8.9.md)、[docs/releases/v0.9.23/DEVICE-ACCEPTANCE.md](docs/releases/v0.9.23/DEVICE-ACCEPTANCE.md) |
+| 计划任务对照（每个任务 ID 到证据） | [docs/releases/PLAN-COVERAGE.md](docs/releases/PLAN-COVERAGE.md) |
 
 ## 安装 host 插件（desktop profile）
 
@@ -103,7 +107,7 @@ dsh plugin --profile <profile> add file:<repo-root>\dist\dsh-mobile-bridge-<v>.t
 
 ```powershell
 powershell -NoProfile -File tools/pack-plugin.ps1
-# → dist/dsh-mobile-bridge-0.9.21.tgz（约 9.0 MB / 38 个文件，含 lib/adapters、lib/routes、lib/services 与 bin/tsnode-windows-amd64.exe）
+# → dist/dsh-mobile-bridge-0.9.23.tgz（约 9.0 MB / 38 个文件，含 lib/adapters、lib/routes、lib/services 与 bin/tsnode-windows-amd64.exe）
 
 # 发布门禁：解包逐文件比对 SHA-256，并检查三处版本号一致（不一致退出码 1）
 node tools/verify-package.mjs
@@ -114,12 +118,12 @@ node tools/verify-package.mjs
 脚本校验图标体积（≤ 256 KiB）与包内清单后调 `npm pack`，清单不全直接失败。装到任意 profile：
 
 ```powershell
-dsh plugin --profile <profile> add file:<repo-root>\dist\dsh-mobile-bridge-0.9.21.tgz
+dsh plugin --profile <profile> add file:<repo-root>\dist\dsh-mobile-bridge-0.9.23.tgz
 ```
 
 `dsh plugin add` 会同时写入该 profile 的 `dsh.profile.bundles`，重启 DSH 即加载，桥接按 `cordis.patch.yml` 的默认值监听 `48123`/`48124`。已用一次性 profile `pkgtest` 实测安装 → `--dump-config` 能看到 `id: mobile-bridge` 及端口配置。
 
-分发渠道元数据在 `contrib/`（awesome-dsh-plugin 的 YAML 与 dshmarket 的 `plugins.json`），发布前替换 `OWNER`/`REPO`、把 tgz 传到 GitHub Release（同时附上 `tsnode-windows-amd64.exe` 与 `SHA256SUMS-0.9.21.txt`，方便有人从源码安装时不必自己编译）；细节见 [`contrib/README.md`](contrib/README.md) 与 [`host/README.md`](host/README.md)。
+分发渠道元数据在 `contrib/`（awesome-dsh-plugin 的 YAML 与 dshmarket 的 `plugins.json`），发布前替换 `OWNER`/`REPO`、把 tgz 传到 GitHub Release（同时附上 `tsnode-windows-amd64.exe` 与 `SHA256SUMS-0.9.23.txt`，方便有人从源码安装时不必自己编译）；细节见 [`contrib/README.md`](contrib/README.md) 与 [`host/README.md`](host/README.md)。
 
 ## 手机连接
 
@@ -263,8 +267,8 @@ cd <repo-root>\android; .\gradlew.bat :app:assembleDebug --no-daemon
 ## 测试
 
 ```powershell
-cd host; node scripts/check.mjs; node --test          # 185 例（含 1 条默认跳过的真实宿主用例）
-powershell -File tools/test-android.ps1               # Android 数据层 34 例
+cd host; node scripts/check.mjs; node --test          # 207 例（206 过 + 1 条默认跳过的真实宿主用例）
+powershell -File tools/test-android.ps1               # Android 数据层 93 例
 node tools/verify-package.mjs                         # 包一致性门禁
 ```
 
@@ -320,7 +324,9 @@ SSE 事件：`hello`、`session.snapshot`、`session.event`、`assistant.delta`�
 
 - 桥接绑定 `0.0.0.0`，不做公网端口映射或中继；远程访问只依赖 Tailscale 的 WireGuard 加密隧道，应用层仍是明文 HTTP。
 - token 是 `dshm_` + 32 字节随机数，服务端只存 SHA-256；撤销后立即失效。
-- 绑定组密钥是 `dshg_` + 32 字节随机数，同样只存 SHA-256；它只能用于组内握手和组内协作，可以调手机版内容 API，但读不到 `/api/events`、也不算「手机在线」。邀请码一次性、5 分钟过期、单码 5 次失败。
+- 组内凭据是**一成员一把** `dshp_` + 32 字节随机数：组主密钥不再存在，本机只保存**本机自己那把**的原文（出站握手要用）和**所有成员凭据的 SHA-256 摘要**（入站校验用），`state.json` 里没有"一份密钥通行全组"的原文。邀请码一次性、5 分钟过期、单码 5 次失败。
+- 0.9.21 及更早的组使用一把共享的 `dshg_` 密钥。升级到 0.9.22 后首次启动会把它的原文换成摘要（`legacySecretHash`）并删除原文：老成员的请求仍能通过校验，但**建议整组同批升级**——新旧版本混用时，新主机出站握手的凭据老主机还不认识，对端会显示离线。
+- 组内成员的访问范围锁在**协作工作区**：会话列表、详情、历史、图片、prompt、cancel、rename、权限、计划、归档、删除都只对协作根内的会话生效；审批、提问、订阅与组邀请码只属于机主。**没配置协作工作区时组内成员一律拒绝**（错误码 `collab/no-workspace`）——"没设白名单"不再等于"全部放行"。
 - `/api/group/hello` 不是公开接口：必须带 `Bearer dshg_...`（组密钥），未带或错误一律 401；已配对的设备 token（`dshm_...`）不能代替组密钥；本机没有绑定组时返回 503 `group/unavailable`。它与 `/api/group/join`（用一次性邀请码换组密钥，公开）是两回事。
 - `/api/collab/file(s)` 只读指定协作工作区内部（`..`、绝对路径、目录外软链一律 403），单次最多 200 个文件、64 MB。
 - 配对码 120 秒、单码 5 次失败、单 IP 每分钟 10 次。
@@ -347,10 +353,10 @@ SSE 事件：`hello`、`session.snapshot`、`session.event`、`assistant.delta`�
 
 ## 交付物
 
-- `dist/TS7-DSH-Remote-0.9.21-arm64-v8a-debug.apk`（arm64 手机，39.2 MB）
-- `dist/TS7-DSH-Remote-0.9.21-x86_64-debug.apk`（模拟器/少数平板，40.6 MB）
-- `dist/TS7-DSH-Remote-0.9.21-debug.apk`（universal，61.5 MB）
-- `dist/dsh-mobile-bridge-0.9.21.tgz`
+- `dist/TS7-DSH-Remote-0.9.23-arm64-v8a-debug.apk`（arm64 手机，39.2 MB）
+- `dist/TS7-DSH-Remote-0.9.23-x86_64-debug.apk`（模拟器/少数平板，40.6 MB）
+- `dist/TS7-DSH-Remote-0.9.23-debug.apk`（universal，61.5 MB）
+- `dist/dsh-mobile-bridge-0.9.23.tgz`
 - `host/`（可独立安装的 DSH bundle）
 - `android/`（完整源码）
 - `README.md`

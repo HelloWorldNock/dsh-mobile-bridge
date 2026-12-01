@@ -45,6 +45,8 @@ export function createSessionRoutes(api) {
     attachmentsService,
     assertPeerWorkspace,
     assertPeerSession,
+    peerVisible,
+    assertOwnerOnly,
     state
   } = api
 
@@ -116,6 +118,9 @@ export function createSessionRoutes(api) {
     if (method === 'GET' && path === '/api/sessions') {
       const query = (url.searchParams.get('q') ?? '').trim().toLowerCase()
       let items = await listSummaries(new AbortController().signal)
+      // Peer 只看协作根内的会话：0.9.21 之前 /api/sessions 把整机所有会话（标题与路径）
+      // 都返回给组内成员，等于绕开了协作工作区边界。
+      items = items.filter((item) => peerVisible(identity, item.cwd))
       if (query !== '') {
         items = items.filter((item) => `${item.title ?? ''} ${item.cwd ?? ''}`.toLowerCase().includes(query))
       }
@@ -220,6 +225,12 @@ export function createSessionRoutes(api) {
       const imageSessionId = decodeURIComponent(imageMatch[1])
       const imageSeq = Number(imageMatch[2])
       const imageIndex = Number(imageMatch[3])
+      // 图片是旁路：不校验归属的话，组内成员用 sessionId 就能读到协作根之外的会话图片。
+      if (identity?.kind === 'peer') {
+        const scoped = await findSummary(imageSessionId)
+        if (scoped === null) throw new BridgeError('session/not-found', '会话不存在', 404)
+        assertPeerSession(identity, scoped)
+      }
       const refs = await loadImageRefs(imageSessionId, imageSeq)
       const ref = refs[imageIndex]
       if (ref === undefined) throw new BridgeError('image/not-found', '这条消息里没有这张图片', 404)
@@ -249,6 +260,15 @@ export function createSessionRoutes(api) {
       const sessionId = decodeURIComponent(sessionMatch[1])
       const action = sessionMatch[2] ?? null
 
+      // 组内成员必须能证明这个会话落在协作根内：除建会话外，所有按 sessionId 的动作
+      // （详情 / 删除 / 归档 / 历史 / prompt / cancel / rename / permission / plan）
+      // 都走同一条断言，避免各分支各写一份、漏掉其中一个。
+      if (identity?.kind === 'peer') {
+        const scoped = await findSummary(sessionId)
+        if (scoped === null) throw new BridgeError('session/not-found', '会话不存在', 404)
+        assertPeerSession(identity, scoped)
+      }
+
       if (method === 'GET' && action === null) {
         const summary = await findSummary(sessionId)
         if (summary === null) throw new BridgeError('session/not-found', '会话不存在', 404)
@@ -257,7 +277,7 @@ export function createSessionRoutes(api) {
         sendJson(res, 200, {
           session: summary,
           records: history.records.slice(-MAX_HISTORY * 2),
-          pending: approvals.pendingSnapshot()
+          pending: identity?.kind === 'peer' ? { approvals: [], questions: [] } : approvals.pendingSnapshot()
         })
         return true
       }
@@ -399,6 +419,9 @@ export function createSessionRoutes(api) {
     }
 
     if (method === 'POST' && path === '/api/subscribe') {
+      // 订阅是「我在看这个会话」的声明，只有手机（Owner）需要：组内成员没有事件流，
+      // 也不该借此让主机替它把会话快照推进内存。
+      assertOwnerOnly(identity, '绑定组成员不使用会话订阅')
       const body = await readJson(req)
       if (typeof body.sessionId !== 'string') throw new BridgeError('subscribe/bad-request', '缺少 sessionId', 400)
       await hub.subscribe(body.sessionId)
@@ -407,6 +430,7 @@ export function createSessionRoutes(api) {
     }
 
     if (method === 'POST' && path === '/api/unsubscribe') {
+      assertOwnerOnly(identity, '绑定组成员不使用会话订阅')
       const body = await readJson(req)
       if (typeof body.sessionId !== 'string') throw new BridgeError('subscribe/bad-request', '缺少 sessionId', 400)
       hub.unsubscribe(body.sessionId)
@@ -415,6 +439,9 @@ export function createSessionRoutes(api) {
     }
 
     if (method === 'GET' && path === '/api/pending') {
+      // 待办卡片是给「能替机主做决定」的一端看的：只有手机（Owner）。
+      // 组内成员既不该看到别人的审批内容，也不该成为回答者。
+      assertOwnerOnly(identity, '绑定组成员不接收审批与提问')
       // 手机真的来取了：此前没送到过的卡片从现在开始计响应窗口，不再按建卡时刻过期。
       approvals.markDelivered()
       sendJson(res, 200, approvals.pendingSnapshot())
@@ -423,6 +450,7 @@ export function createSessionRoutes(api) {
 
     const approvalMatch = /^\/api\/approvals\/([^/]+)$/.exec(path)
     if (method === 'POST' && approvalMatch !== null) {
+      assertOwnerOnly(identity, '绑定组成员不能代答审批：审批只由机主的手机或桌面端回答')
       const body = await readJson(req)
       const result = approvals.resolveApproval(decodeURIComponent(approvalMatch[1]), body.action)
       if (!result.ok) throw new BridgeError(result.code, result.message, result.code === 'NOT_FOUND' ? 404 : 400)
@@ -432,6 +460,7 @@ export function createSessionRoutes(api) {
 
     const questionMatch = /^\/api\/questions\/([^/]+)$/.exec(path)
     if (method === 'POST' && questionMatch !== null) {
+      assertOwnerOnly(identity, '绑定组成员不能代答提问：提问只由机主的手机或桌面端回答')
       const body = await readJson(req)
       const result = approvals.resolveQuestion(decodeURIComponent(questionMatch[1]), body.answers)
       if (!result.ok) throw new BridgeError(result.code, result.message, result.code === 'NOT_FOUND' ? 404 : 400)

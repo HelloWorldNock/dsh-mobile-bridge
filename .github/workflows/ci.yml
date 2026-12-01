@@ -20,14 +20,14 @@ jobs:
         with:
           node-version: '22'
 
-      # check.mjs 校验 27 个模块的导出面；node --test 跑 182 个用例。
+      # check.mjs 递归做语法检查（含 lib/adapters、lib/routes、lib/services）。
       - name: module surface
         run: node scripts/check.mjs
 
       - name: unit tests
         run: node --test --test-reporter=spec
 
-      # 契约双向漂移：字段级（G13）+ 路由级（G14）。
+      # 契约双向漂移：字段级（G13）+ 路由级（G14）+ 凭据级（G15）。
       - name: api contract drift (fields)
         working-directory: .
         run: node tools/check-api-doc.mjs
@@ -44,6 +44,59 @@ jobs:
       - name: client bundle freshness
         working-directory: .
         run: node tools/build-client.mjs --check
+
+      # G17：README / TESTING / ROADMAP / HANDOFF / API 里写死的用例数、模块数
+      # 必须等于测试文件里实际存在的用例数（0.9.21 时曾出现 185/189/192/182 四个版本）。
+      - name: doc counts match code
+        working-directory: .
+        run: node tools/check-doc-counts.mjs
+
+      # G18：相对导入必须存在，host 侧不许出现非 node: 的裸模块（零依赖）。
+      - name: import resolution
+        working-directory: .
+        run: node tools/check-imports.mjs
+
+      # G19：文档之间的相对链接与锚点必须可达。
+      - name: doc links
+        working-directory: .
+        run: node tools/check-doc-links.mjs
+      # G21：house rules（console / 松散相等 / var / process.exit / 真空 catch）。
+      - name: house rules
+        working-directory: .
+        run: node tools/check-house-rules.mjs
+
+  android:
+    name: android build & unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # 只用 debug 变体：CI 里没有发布签名私钥，也不需要（发布走受控环境）。
+      - name: unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+
+      - name: assemble debug
+        run: ./gradlew :app:assembleDebug --no-daemon --console=plain
+
+      - name: upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-results
+          path: android/app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
 
   package:
     name: package consistency

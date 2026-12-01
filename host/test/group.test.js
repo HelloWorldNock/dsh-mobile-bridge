@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createGroup, normalizeBaseUrl } from '../lib/group.js'
+import { createGroup, hashToken, normalizeBaseUrl } from '../lib/group.js'
 import { BridgeError } from '../lib/auth.js'
 
 function harness({ fetchImpl = null } = {}) {
@@ -24,11 +24,17 @@ test('creates a group with a one-time invite', () => {
   assert.equal(created.group.name, '设计组')
   assert.match(created.invite.code, /^\d{6}$/)
   assert.equal(state.group.id, created.group.id)
-  assert.equal(JSON.stringify(created).includes(state.group.secret), false)
+  // SEC-01：组不再有"一份密钥=全组权限"的共享原文，快照也不能带出本机凭据。
+  assert.equal(JSON.stringify(created).includes(state.group.selfToken), false, '快照不能带出本机凭据原文')
+  assert.equal(state.group.secret ?? null, null, '新建组不再写共享组密钥')
+  assert.equal(state.group.selfTokenHash, hashToken(state.group.selfToken))
 
   const joined = group.acceptJoin({ code: created.invite.code, baseUrl: 'http://10.0.0.2:48123', deviceId: 'HOSTB', name: 'PC-B' }, '10.0.0.2')
   assert.equal(joined.groupId, state.group.id)
-  assert.equal(joined.secret, state.group.secret)
+  // 每个成员拿到的是一把只属于它的凭据；本机只保留摘要。
+  assert.equal(joined.token, joined.secret)
+  assert.equal(state.peers[0].tokenHash, hashToken(joined.token))
+  assert.equal(group.tokenMatches(joined.token), true)
   assert.equal(joined.deviceId, 'HOSTA')
   assert.equal(state.peers.length, 1)
   assert.equal(state.peers[0].deviceId, 'HOSTB')
@@ -96,7 +102,7 @@ test('joins a remote group and adopts its peers', async () => {
   assert.equal(body.collabWorkspaceId, 'w9')
 
   assert.equal(state.group.id, 'grp_remote')
-  assert.equal(state.group.secret, 'dshg_remote')
+  assert.equal(state.group.selfToken, 'dshg_remote')
   assert.deepEqual(state.peers.map((peer) => peer.deviceId).sort(), ['HOSTY', 'HOSTZ'])
   const hostZ = state.peers.find((peer) => peer.deviceId === 'HOSTZ')
   assert.equal(hostZ.collabRoot, 'D:\\collab')
@@ -209,4 +215,53 @@ test('leaving the group clears the secret and peers', async () => {
   assert.equal(snapshot.group, null)
   assert.equal(state.peers.length, 0)
   assert.equal(group.secretMatches(state.group?.secret ?? 'x'), false)
+})
+
+test('accepts only known member credentials and drops them when the peer is removed', () => {
+  const { group, state } = harness()
+  const created = group.create({})
+  const joined = group.acceptJoin(
+    { code: created.invite.code, baseUrl: 'http://10.0.0.2:48123', deviceId: 'HOSTB', name: 'PC-B' },
+    '10.0.0.2'
+  )
+
+  assert.equal(group.tokenMatches(state.group.selfToken), true, '本机凭据可用')
+  assert.equal(group.tokenMatches(joined.token), true, '成员凭据可用')
+  assert.equal(group.tokenMatches('dshp_wrong'), false)
+  assert.equal(group.tokenMatches(''), false)
+  assert.equal(group.tokenMatches(null), false)
+
+  // 撤销成员：摘要消失后，那把凭据立刻失效（不需要重建整个组）。
+  group.removePeer('HOSTB')
+  assert.equal(group.tokenMatches(joined.token), false)
+})
+
+test('heartbeat sends the host credential and learns member hashes', async () => {
+  const sent = []
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, authorization: init.headers.authorization })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        deviceId: 'HOSTB',
+        version: '0.9.22',
+        peers: [],
+        members: [
+          { deviceId: 'HOSTB', tokenHash: 'hash-b' },
+          { deviceId: 'HOSTA', tokenHash: 'self-hash-should-be-ignored' }
+        ]
+      })
+    }
+  }
+  const { state, group } = harness({ fetchImpl })
+  group.create({})
+  group.upsertPeer({ deviceId: 'HOSTB', name: 'B', baseUrl: 'http://10.0.0.2:48123' })
+
+  await group.refresh()
+
+  assert.equal(sent[0].url, 'http://10.0.0.2:48123/api/group/hello')
+  assert.equal(sent[0].authorization, `Bearer ${state.group.selfToken}`, '出站用本机成员凭据')
+  assert.equal(state.peers[0].tokenHash, 'hash-b', '学到对端摘要')
+  assert.equal(group.members().some((member) => member.tokenHash === 'self-hash-should-be-ignored'), false)
 })

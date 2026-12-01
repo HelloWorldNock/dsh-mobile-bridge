@@ -48,14 +48,28 @@ function lastAssistantText(records) {
  */
 export function createCollab({ group, logger, fetchImpl = globalThis.fetch, now = () => Date.now() }) {
   async function call(peer, path, { method = 'GET', body = null, timeoutMs = REQUEST_TIMEOUT_MS, raw = false } = {}) {
-    const secret = group.group?.secret
-    if (typeof secret !== 'string' || secret === '') {
-      throw new BridgeError('collab/no-group', '本机还没有加入绑定组', 409)
+    // 0.9.22（SEC-01）：出站用的是**本机自己的成员凭据**（selfToken），不再是共享组密钥。
+    // 迁移后 `secret` 已是 null；只在旧内存态兜底。
+    const credential =
+      typeof group.group?.selfToken === 'string' && group.group.selfToken !== ''
+        ? group.group.selfToken
+        : typeof group.group?.secret === 'string'
+          ? group.group.secret
+          : ''
+    if (credential === '') {
+      // 组在、凭据没了：多半是升级迁移没走完，别让用户以为"根本没组"。
+      throw new BridgeError(
+        'collab/no-group',
+        group.group == null
+          ? '本机还没有加入绑定组'
+          : '本机在组里但缺少成员凭据（升级迁移可能没完成），请在面板里重新加入绑定组',
+        409
+      )
     }
     if (typeof fetchImpl !== 'function') {
       throw new BridgeError('collab/unavailable', '当前运行时不支持网络请求', 501)
     }
-    const headers = { authorization: `Bearer ${secret}` }
+    const headers = { authorization: `Bearer ${credential}` }
     let payload
     if (body !== null) headers['content-type'] = 'application/json; charset=utf-8'
     let response

@@ -89,7 +89,7 @@ class BridgeClient(
             request(
                 "POST",
                 "/api/workspaces",
-                """{"name":${json.encodeToString(String.serializer(), name)}}"""
+                RequestBodies.createWorkspace(name)
             )
         ).workspace
 
@@ -133,17 +133,8 @@ class BridgeClient(
         mode: String = "queue",
         images: List<PromptImage> = emptyList()
     ) {
-        val body = buildString {
-            append('{')
-            if (text.isNotBlank()) append("\"text\":${json.encodeToString(String.serializer(), text)},")
-            if (images.isNotEmpty()) {
-                append("\"images\":")
-                append(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(PromptImage.serializer()), images))
-                append(',')
-            }
-            append("\"mode\":\"$mode\"")
-            append('}')
-        }
+        val body = RequestBodies.prompt(text, mode, images)
+
         request(
             "POST",
             "/api/sessions/${java.net.URLEncoder.encode(id, "UTF-8")}/prompt",
@@ -172,7 +163,7 @@ class BridgeClient(
         request(
             "POST",
             "/api/sessions/${java.net.URLEncoder.encode(id, "UTF-8")}/rename",
-            """{"title":${json.encodeToString(String.serializer(), title)}}"""
+            RequestBodies.rename(title)
         )
     }
 
@@ -180,7 +171,7 @@ class BridgeClient(
         request(
             "POST",
             "/api/sessions/${java.net.URLEncoder.encode(id, "UTF-8")}/permission",
-            """{"preset":${json.encodeToString(String.serializer(), preset)}}"""
+            RequestBodies.permission(preset)
         )
     }
 
@@ -188,7 +179,7 @@ class BridgeClient(
         request(
             "POST",
             "/api/sessions/${java.net.URLEncoder.encode(id, "UTF-8")}/plan",
-            """{"active":$active}"""
+            RequestBodies.plan(active)
         )
     }
 
@@ -203,21 +194,8 @@ class BridgeClient(
         mode: String = "queue",
         images: List<PromptImage> = emptyList()
     ): CreateSessionResult {
-        val body = buildString {
-            append('{')
-            if (workspaceId != null) append("\"workspaceId\":${json.encodeToString(String.serializer(), workspaceId)},")
-            if (cwd != null) append("\"cwd\":${json.encodeToString(String.serializer(), cwd)},")
-            append("\"prompt\":${json.encodeToString(String.serializer(), prompt)},")
-            if (images.isNotEmpty()) {
-                append("\"images\":")
-                append(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(PromptImage.serializer()), images))
-                append(',')
-            }
-            append("\"plan\":$plan,")
-            if (permission != null) append("\"permission\":${json.encodeToString(String.serializer(), permission)},")
-            append("\"mode\":\"$mode\"")
-            append('}')
-        }
+        val body = RequestBodies.createSession(workspaceId, cwd, prompt, plan, permission, mode, images)
+
         return decode(request("POST", "/api/sessions", body))
     }
 
@@ -232,50 +210,26 @@ class BridgeClient(
     suspend fun groupInvite(): GroupInviteResponse = decode(request("POST", "/api/group/invite", "{}"))
 
     suspend fun groupLink(peerBaseUrl: String, code: String, selfBaseUrl: String?): GroupInfo {
-        val body = buildString {
-            append('{')
-            append("\"peerBaseUrl\":${json.encodeToString(String.serializer(), peerBaseUrl)},")
-            append("\"code\":${json.encodeToString(String.serializer(), code)}")
-            if (selfBaseUrl != null) {
-                append(",\"selfBaseUrl\":${json.encodeToString(String.serializer(), selfBaseUrl)}")
-            }
-            append('}')
-        }
+        val body = RequestBodies.groupLink(peerBaseUrl, code, selfBaseUrl)
+
         return decode(request("POST", "/api/group/link", body))
     }
 
     suspend fun subscribe(id: String) {
-        request("POST", "/api/subscribe", """{"sessionId":${json.encodeToString(String.serializer(), id)}}""")
+        request("POST", "/api/subscribe", RequestBodies.subscribe(id))
     }
 
     suspend fun unsubscribe(id: String) {
-        request("POST", "/api/unsubscribe", """{"sessionId":${json.encodeToString(String.serializer(), id)}}""")
+        request("POST", "/api/unsubscribe", RequestBodies.subscribe(id))
     }
 
     suspend fun approve(id: String, action: String) {
-        request("POST", "/api/approvals/${java.net.URLEncoder.encode(id, "UTF-8")}", """{"action":"$action"}""")
+        request("POST", "/api/approvals/${java.net.URLEncoder.encode(id, "UTF-8")}", RequestBodies.approve(action))
     }
 
     suspend fun answer(id: String, answers: List<AnswerItem>) {
-        val body = buildString {
-            append("{\"answers\":[")
-            answers.forEachIndexed { index, answer ->
-                if (index > 0) append(',')
-                append('{')
-                append("\"id\":${json.encodeToString(String.serializer(), answer.id)},")
-                append("\"selected\":[")
-                answer.selected.forEachIndexed { itemIndex, selected ->
-                    if (itemIndex > 0) append(',')
-                    append(json.encodeToString(String.serializer(), selected))
-                }
-                append(']')
-                if (!answer.custom.isNullOrBlank()) {
-                    append(",\"custom\":${json.encodeToString(String.serializer(), answer.custom)}")
-                }
-                append('}')
-            }
-            append("]}")
-        }
+        val body = RequestBodies.answer(answers)
+
         request("POST", "/api/questions/${java.net.URLEncoder.encode(id, "UTF-8")}", body)
     }
 
@@ -359,9 +313,14 @@ class BridgeClient(
             appVersion: String
         ): PairResult = withContext(Dispatchers.IO) {
             val base = normalizeBaseUrl(rawBaseUrl)
+            // 0.9.22（SEC-03）：配对同样要过明文策略。以前这条路自建 OkHttpClient 直接
+            // POST，往公网 http 地址配对时，6 位码与返回的设备 token 都会明文出门。
+            NetworkPolicy.check("$base/api/pair")?.let { reason ->
+                throw ApiException(NetworkPolicy.BLOCKED_CODE, reason)
+            }
             val client = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
             val json = JsonConfig.json
-            val body = """{"code":${json.encodeToString(String.serializer(), code.trim())},"installId":${json.encodeToString(String.serializer(), installId)},"deviceName":${json.encodeToString(String.serializer(), deviceName)},"model":${json.encodeToString(String.serializer(), model)},"appVersion":${json.encodeToString(String.serializer(), appVersion)}}"""
+            val body = RequestBodies.pair(code, installId, deviceName, model, appVersion)
             val request = Request.Builder()
                 .url("$base/api/pair")
                 .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))

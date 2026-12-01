@@ -840,7 +840,8 @@ test('creates a group from the loopback panel and accepts a peer by invite', asy
     assert.equal(created.status, 200)
     assert.equal(createdBody.group.name, '设计组')
     assert.match(createdBody.invite.code, /^\d{6}$/)
-    assert.equal(JSON.stringify(createdBody).includes(app.group.group.secret), false)
+    // SEC-01：面板返回里不能带出本机凭据原文。
+    assert.equal(JSON.stringify(createdBody).includes(app.group.group.selfToken), false)
 
     const join = await fetch(`${app.base}/api/group/join`, {
       method: 'POST',
@@ -849,7 +850,10 @@ test('creates a group from the loopback panel and accepts a peer by invite', asy
     })
     const joinBody = await join.json()
     assert.equal(join.status, 200)
-    assert.equal(joinBody.secret, app.group.group.secret)
+    // 加入方拿到的是一把只属于它的成员凭据；本机只留摘要。
+    assert.equal(joinBody.token, joinBody.secret)
+    assert.equal(app.group.tokenMatches(joinBody.token), true)
+    assert.equal(app.group.group.secret ?? null, null, '不再下发共享组密钥')
     assert.equal(joinBody.groupId, app.group.group.id)
 
     const hello = await fetch(`${app.base}/api/group/hello`, {
@@ -912,6 +916,8 @@ test('lets a group peer drive the phone API but keeps it out of the event stream
   const app = await boot()
   try {
     app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
+    // SEC-02：Peer 的资源边界是协作工作区；没配就是"拒绝"，所以这里必须先配上。
+    app.state.settings.collabRoot = 'F:\\work'
     const peerHeaders = { authorization: 'Bearer dshg_test' }
 
     const list = await fetch(`${app.base}/api/sessions`, { headers: peerHeaders })
@@ -976,6 +982,98 @@ test('keeps peer sessions inside the collab workspace', async () => {
   }
 })
 
+test('refuses peer access to sessions outside the collab workspace on every session route', async () => {
+  const app = await boot()
+  try {
+    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
+    // 协作根设在别处：harness 里的 s1 / s0 都在 F:\work，因此对 Peer 全部越界。
+    app.state.settings.collabRoot = 'F:\\shared'
+    const headers = { authorization: 'Bearer dshg_test', 'content-type': 'application/json' }
+    const expect403 = async (label, path, init = {}) => {
+      const response = await fetch(`${app.base}${path}`, { ...init, headers: { ...headers, ...(init.headers ?? {}) } })
+      assert.equal(response.status, 403, `${label} 应该 403，实际 ${response.status}`)
+      const body = await response.json()
+      assert.equal(body.error.code, 'collab/forbidden', `${label} 的错误码`)
+    }
+
+    await expect403('详情', '/api/sessions/s1')
+    await expect403('历史', '/api/sessions/s1/history')
+    await expect403('图片', '/api/sessions/s1/images/2/0')
+    await expect403('prompt', '/api/sessions/s1/prompt', { method: 'POST', body: JSON.stringify({ text: 'hi' }) })
+    await expect403('cancel', '/api/sessions/s1/cancel', { method: 'POST' })
+    await expect403('rename', '/api/sessions/s1/rename', { method: 'POST', body: JSON.stringify({ title: 'x' }) })
+    await expect403('归档', '/api/sessions/s1/archive', { method: 'POST' })
+    await expect403('删除', '/api/sessions/s1', { method: 'DELETE' })
+
+    // 越权尝试不能产生副作用。
+    assert.equal(app.prompts.length, 0)
+    assert.deepEqual(app.archiveCalls, [])
+
+    // 待办与代答：Peer 不是审批人。
+    assert.equal((await fetch(`${app.base}/api/pending`, { headers })).status, 403)
+    assert.equal(
+      (await fetch(`${app.base}/api/approvals/ap_x`, { method: 'POST', headers, body: JSON.stringify({ action: 'allow-once' }) })).status,
+      403
+    )
+    assert.equal(
+      (await fetch(`${app.base}/api/questions/q_x`, { method: 'POST', headers, body: JSON.stringify({ answers: [] }) })).status,
+      403
+    )
+
+    // 工作区列表：越界的条目一条都不给。
+    const list = await (await fetch(`${app.base}/api/workspaces`, { headers })).json()
+    assert.deepEqual(list.workspaces, [])
+    assert.deepEqual(list.archivedSessionIds, [])
+    assert.equal(list.root, null)
+
+    // 组设置：Peer 不能发邀请码 / 改绑定关系。
+    assert.equal((await fetch(`${app.base}/api/group/invite`, { method: 'POST', headers })).status, 403)
+    assert.equal(
+      (await fetch(`${app.base}/api/group/link`, { method: 'POST', headers, body: JSON.stringify({ peerBaseUrl: 'http://127.0.0.1:1', code: '123456' }) }))
+        .status,
+      403
+    )
+
+    // Owner（手机）不受影响。
+    const phone = await fetch(`${app.base}/api/sessions/s1`, { headers: authHeaders(app.token) })
+    assert.equal(phone.status, 200)
+  } finally {
+    await app.close()
+  }
+})
+
+test('denies group peers everything when no collab workspace is configured', async () => {
+  const app = await boot()
+  try {
+    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
+    const headers = { authorization: 'Bearer dshg_test', 'content-type': 'application/json' }
+
+    // 列表不是 403 而是过滤为空：既不泄露"有哪些会话"，也不给探针式错误码。
+    const list = await (await fetch(`${app.base}/api/sessions`, { headers })).json()
+    assert.deepEqual(list.sessions, [])
+
+    const detail = await fetch(`${app.base}/api/sessions/s1`, { headers })
+    assert.equal(detail.status, 403)
+    assert.equal((await detail.json()).error.code, 'collab/no-workspace')
+
+    const files = await fetch(`${app.base}/api/collab/files?cwd=${encodeURIComponent(process.cwd())}&since=0`, { headers })
+    assert.equal(files.status, 403)
+
+    const create = await fetch(`${app.base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: 'F:\\work', prompt: 'x' })
+    })
+    assert.equal(create.status, 403)
+    assert.equal(app.prompts.length, 0)
+
+    // 手机照常：Owner 不受协作根约束。
+    assert.equal((await fetch(`${app.base}/api/sessions/s1`, { headers: authHeaders(app.token) })).status, 200)
+  } finally {
+    await app.close()
+  }
+})
+
 test('lists and serves artifacts only inside the requested workspace', async () => {
   const root = mkdtempSync(join(tmpdir(), 'collab-files-'))
   const outside = mkdtempSync(join(tmpdir(), 'collab-outside-'))
@@ -986,6 +1084,8 @@ test('lists and serves artifacts only inside the requested workspace', async () 
     writeFileSync(join(root, 'notes.txt'), 'hello')
     writeFileSync(join(outside, 'secret.txt'), 'nope')
     app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
+    // 协作根就是这份临时目录：根内可读，根外必须 403（0.9.21 之前没配根等于全开）。
+    app.state.settings.collabRoot = root
     const headers = { authorization: 'Bearer dshg_test' }
 
     const listed = await (await fetch(`${app.base}/api/collab/files?cwd=${encodeURIComponent(root)}&since=0`, { headers })).json()
@@ -1252,7 +1352,7 @@ test('group/hello accepts only the group secret, never a device token', async ()
       body: JSON.stringify({ action: 'create', name: '设计组' })
     })
     assert.equal(created.status, 200)
-    const secret = app.state.group.secret
+    const secret = app.state.group.selfToken
 
     const anonymous = await fetch(`${app.base}/api/group/hello`, { method: 'POST' })
     assert.equal(anonymous.status, 401)

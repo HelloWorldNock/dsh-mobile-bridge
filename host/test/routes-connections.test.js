@@ -23,6 +23,16 @@ function makeApi(overrides = {}) {
       calls.push('identity')
       return { kind: 'phone', device: { id: 'dev1' } }
     },
+    // SEC-02：组内成员不能发邀请码 / 改绑定关系；没配协作工作区时 Peer 连文件也不给看。
+    assertOwnerOnly: (identity, message) => {
+      if (identity?.kind !== 'peer') return
+      calls.push(['assertOwnerOnly', message])
+      throw Object.assign(new Error(message), { code: 'auth/forbidden', status: 403 })
+    },
+    peerScopeRoot: () => {
+      calls.push('peerScopeRoot')
+      return 'F:\\collab'
+    },
     group: {
       group: { id: 'grp1' },
       acceptJoin: (payload, ip) => {
@@ -30,6 +40,8 @@ function makeApi(overrides = {}) {
         return { secret, groupId: 'grp1' }
       },
       secretMatches: (token) => token === secret,
+      tokenMatches: (token) => token === secret,
+      members: () => [{ deviceId: 'HOSTA', tokenHash: 'hash-a' }],
       // 真实 group.snapshot() 会带上当前邀请码；这里跟着 rotateInvite 走。
       snapshot: () => ({ group: { id: 'grp1' }, peers: [{ deviceId: 'HOSTB' }], invite: api.__invite ?? null }),
       create: (input) => calls.push(['create', input.name]),

@@ -83,6 +83,73 @@ if (shouldRun('G05')) {
   record('G05', 'APK 签名验证', r.status === 0 ? 'pass' : 'fail', r.status === 0 ? summarize(r.stdout, /PASS：.+|✔ [^\n]+/) : '未签名或校验失败')
 }
 
+// G21 House rules（0.9.24 · LINT-01 零依赖版本）
+// product 代码不许 console / 松散相等 / var / process.exit；空 catch 必须写清为何可忽略。
+if (shouldRun('G21')) {
+  const r = runCommand(process.execPath, [join(REPO, 'tools/check-house-rules.mjs')])
+  record('G21', 'House rules', r.status === 0 ? 'pass' : 'fail', r.status === 0 ? summarize(r.stdout, /PASS · .+/) : '有代码不符合 house rules')
+}
+// G20 诊断包脱敏自检（0.9.24 · 计划 §7.4）
+// 生成一份诊断包并断言里面没有凭据样式与本机用户目录——诊断包本身不能变成泄漏面。
+if (shouldRun('G20')) {
+  const r = runCommand(process.execPath, [join(REPO, 'tools/diagnose.mjs'), '--check'])
+  record('G20', '诊断包脱敏', r.status === 0 ? 'pass' : 'fail', r.status === 0 ? summarize(r.stdout, /PASS · .+/) : '诊断包里还有敏感内容')
+}
+// G19 文档站内链接（0.9.24 · 文档交付前必过）
+if (shouldRun('G19')) {
+  const r = runCommand(process.execPath, [join(REPO, 'tools/check-doc-links.mjs')])
+  record(
+    'G19',
+    '文档站内链接',
+    r.status === 0 ? 'pass' : 'fail',
+    r.status === 0 ? summarize(r.stdout, /检查了 \d+ 篇文档里的 \d+ 条站内链接/) : '有链接指向不存在的文件或锚点'
+  )
+}
+
+// G18 导入解析（0.9.24 · LINT-01 最小版本）
+// `node --check` 只查语法：相对路径写错、或者 host 侧误用裸模块名，
+// 只有真跑到那一行才会崩。这条在门禁里提前拦。
+if (shouldRun('G18')) {
+  const r = runCommand(process.execPath, [join(REPO, 'tools/check-imports.mjs')])
+  record(
+    'G18',
+    '导入解析检查',
+    r.status === 0 ? 'pass' : 'fail',
+    r.status === 0 ? summarize(r.stdout, /检查了 \d+ 个文件里的 \d+ 条导入/) : '有导入指向不存在的文件或裸模块'
+  )
+}
+
+// G17 文档计数一致性（0.9.24 · DOC-02）
+// 只做静态比对：README / TESTING / ROADMAP / HANDOFF / API 里写死的用例数与模块数，
+// 必须等于 `host/test/**` 与 `android/app/src/test/**` 里实际存在的用例数。
+if (shouldRun('G17')) {
+  const r = runCommand(process.execPath, [join(REPO, 'tools/check-doc-counts.mjs')])
+  record(
+    'G17',
+    '文档计数一致性',
+    r.status === 0 ? 'pass' : 'fail',
+    r.status === 0 ? summarize(r.stdout, /静态计数：.+/u) : '文档里的用例数/模块数与代码不一致'
+  )
+}
+
+// G16 发布物硬门禁（v0.9.22 · REL-01/REL-02）
+// 必需产物清单 + SHA256SUMS 覆盖 + 三个 release 包签名证书一致 + 版本号/versionCode。
+// 0.9.21 之前只验 debug 包、sums 少一行也能发版，这条门禁就是补那两个洞。
+if (shouldRun('G16')) {
+  const version = JSON.parse(readFileSync(join(REPO, 'host/package.json'), 'utf8')).version
+  if (!existsSync(join(REPO, 'dist', `SHA256SUMS-${version}.txt`))) {
+    record('G16', '发布物硬门禁', 'manual', `dist 里没有 v${version} 的产物（先跑打包/构建）`)
+  } else {
+    const r = runCommand(process.execPath, [join(REPO, 'tools/verify-release.mjs')])
+    record(
+      'G16',
+      '发布物硬门禁',
+      r.status === 0 ? 'pass' : 'fail',
+      r.status === 0 ? summarize(r.stdout, /PASS · .+/) : '必需产物 / 哈希 / 签名 / 版本号有不通过项'
+    )
+  }
+}
+
 // G04 Android 构建（慢，默认跳过）
 if (shouldRun('G04')) {
   if (!WITH_BUILD) {

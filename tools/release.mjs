@@ -261,6 +261,8 @@ function gates() {
   if (!shouldRun('gates')) return
   run(process.execPath, [join(REPO, 'tools/verify-package.mjs')])
   run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'tools/verify-apk-signature.ps1'), '-Apk', join(REPO, `dist/TS7-DSH-Remote-${args.version}-arm64-v8a-debug.apk`)])
+  // REL-01/REL-02：三个 release 包逐一验签 + 证书一致 + SHA256SUMS 覆盖全部必需产物。
+  run(process.execPath, [join(REPO, 'tools/verify-release.mjs')])
   run(process.execPath, ['scripts/check.mjs'], { cwd: join(REPO, 'host') })
   run(process.execPath, ['--test'], { cwd: join(REPO, 'host') })
 }

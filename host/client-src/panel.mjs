@@ -18,30 +18,88 @@ window.__ModuleLoader__.load({
       ReactDOM = null
     }
 
-    const BRIDGE_PORT = 48123
-    const BASE = `http://127.0.0.1:${BRIDGE_PORT}`
+    // 桥接端口可配（cordis.patch.yml 的 port），但面板跑在 DSH 渲染进程里，拿不到宿主配置。
+    // 折中：默认 48123，成功连过一次的地址记在 localStorage，面板启动时先试它；
+    // 改过端口的话，在「桥接设置 → 桥接地址」里填一次，之后一直生效。
+    const DEFAULT_PORT = 48123
+    const BASE_KEY = "dmb.bridgeBase"
+
+    function readBridgeBase() {
+      try {
+        return window.localStorage.getItem(BASE_KEY) || ""
+      } catch (_) {
+        return ""
+      }
+    }
+
+    function rememberBridgeBase(value) {
+      try {
+        if (value) window.localStorage.setItem(BASE_KEY, value)
+        else window.localStorage.removeItem(BASE_KEY)
+      } catch (_) {
+        /* 隐私模式等场景写不进去：只影响下次启动的默认值 */
+      }
+    }
+
+    /** 当前 BASE 的端口号：面板显示用（改过 port 之后不该再写死 48123）。 */
+    function bridgePort() {
+      try {
+        const url = new URL(BASE)
+        if (url.port !== "") return url.port
+        return url.protocol === "https:" ? "443" : "80"
+      } catch (_) {
+        return String(DEFAULT_PORT)
+      }
+    }
+
+    function normalizeBridgeBase(value) {
+      const text = String(value || "").trim().replace(/\/+$/, "")
+      if (text === "") return ""
+      return /^https?:\/\//i.test(text) ? text : `http://${text}`
+    }
+
+    const DEFAULT_BASE = `http://127.0.0.1:${DEFAULT_PORT}`
+    let BASE = normalizeBridgeBase(readBridgeBase()) || DEFAULT_BASE
 /* __CLIENT_STYLES__ */
 
 
+    /** 候选地址：当前生效的 → 上次记住的 → 默认。用于启动时"记住的地址已失效"的自愈。 */
+    function candidateBases() {
+      const list = [BASE, normalizeBridgeBase(readBridgeBase()), DEFAULT_BASE].filter(Boolean)
+      return list.filter((value, index) => list.indexOf(value) === index)
+    }
+
     async function api(path, init) {
-      const response = await fetch(BASE + path, {
-        cache: "no-store",
-        ...(init || {}),
-      })
-      const text = await response.text()
-      let data = null
-      try {
-        data = text ? JSON.parse(text) : null
-      } catch (_) {
-        data = null
+      let lastError = null
+      for (const base of candidateBases()) {
+        try {
+          const response = await fetch(base + path, {
+            cache: "no-store",
+            ...(init || {}),
+          })
+          const text = await response.text()
+          let data = null
+          try {
+            data = text ? JSON.parse(text) : null
+          } catch (_) {
+            data = null
+          }
+          if (!response.ok) {
+            const message = data && data.error && data.error.message ? data.error.message : `HTTP ${response.status}`
+            const error = new Error(message)
+            error.status = response.status
+            throw error
+          }
+          if (base !== BASE) {
+            BASE = base
+            rememberBridgeBase(base)
+          }
+          return data
+        } catch (error) {
+          lastError = error
+        }
       }
-      if (!response.ok) {
-        const message = data && data.error && data.error.message ? data.error.message : `HTTP ${response.status}`
-        const error = new Error(message)
-        error.status = response.status
-        throw error
-      }
-      return data
+      throw lastError || new Error("桥接未响应")
     }
 
 /* __CLIENT_HELPERS__ */
@@ -95,6 +153,7 @@ window.__ModuleLoader__.load({
       const [actionError, setActionError] = useState(null)
       const [saved, setSaved] = useState("")
       const [busy, setBusy] = useState("")
+      const [base, setBase] = useState(BASE)
       const [now, setNow] = useState(Date.now())
       const csrf = useRef("")
       const [tsHost, setTsHost] = useState("")
@@ -129,6 +188,22 @@ window.__ModuleLoader__.load({
           setError(`${cause.message || "桥接未响应"}（${BASE}）`)
         }
       }, [])
+
+      /**
+       * 改「桥接地址」：立刻记住并用新地址重连一次。
+       * 端口写错也不会丢——下次启动仍会用这个地址再试，错误信息里带着实际地址，
+       * 方便和 cordis.patch.yml 的 port 对照。
+       */
+      const changeBase = useCallback(
+        (value) => {
+          const next = normalizeBridgeBase(value)
+          setBase(value)
+          BASE = next || DEFAULT_BASE
+          rememberBridgeBase(BASE)
+          void load()
+        },
+        [load],
+      )
 
       useEffect(() => {
         void load()
@@ -292,7 +367,7 @@ window.__ModuleLoader__.load({
           h(
             "div",
             { style: { display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" } },
-            h(Status, { ok: online, text: online ? `桥接运行中 · ${BRIDGE_PORT}` : "桥接未运行" }),
+            h(Status, { ok: online, text: online ? `桥接运行中 · ${bridgePort()}` : "桥接未运行" }),
             snap ? h("span", { className: "dmb-sub" }, `${snap.clients || 0} 台手机在线`) : null,
           ),
           error ? h("div", { className: "dmb-alert" }, `${error}。DSH 里的桥接服务没有响应，重启桌面端后再看这里。`) : null,
@@ -457,6 +532,8 @@ window.__ModuleLoader__.load({
                 saved,
                 onPatch: (patch) => setForm({ ...form, ...patch }),
                 onSave: saveSettings,
+                bridgeBase: base,
+                onBaseChange: changeBase,
               })
             : null,
           snap

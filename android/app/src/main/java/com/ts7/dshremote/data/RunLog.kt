@@ -36,10 +36,14 @@ object RunLog {
         }
         // 同一行也写到 logcat：真机排查时 `adb logcat -s DSHRemote` 就能看到，
         // 不必先点开设置导出日志（进程被杀时内存里那份还会丢）。
-        when (level) {
-            "E" -> Log.e("DSHRemote", "$tag $message")
-            "W" -> Log.w("DSHRemote", "$tag $message")
-            else -> Log.i("DSHRemote", "$tag $message")
+        // 用 runCatching 包住：JVM 单测里没有 android.util.Log，个别 ROM 也会抛，
+        // 日志写不出去不能反过来把业务路径炸掉。
+        runCatching {
+            when (level) {
+                "E" -> Log.e("DSHRemote", "$tag $message")
+                "W" -> Log.w("DSHRemote", "$tag $message")
+                else -> Log.i("DSHRemote", "$tag $message")
+            }
         }
     }
 

@@ -60,6 +60,7 @@ import com.ts7.dshremote.data.EmbeddedTailscale
 import com.ts7.dshremote.data.Endpoints
 import com.ts7.dshremote.data.GroupInfo
 import com.ts7.dshremote.data.HostSummary
+import com.ts7.dshremote.data.SecureStorage
 import com.ts7.dshremote.notify.Alerts
 import com.ts7.dshremote.notify.KeepAlive
 import com.ts7.dshremote.notify.Reliability
@@ -242,6 +243,15 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
+                // 0.9.22（SEC-04）：Keystore 不可用时凭据不会落盘，必须让用户看见原因。
+                SecureStorage.lastError?.let { reason ->
+                    Text(
+                        "⚠ 本机凭据未加密保存：$reason。请解锁设备或重新安装 App 后重新配对。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
 
                 SectionLabel("远程访问")
                 Text(
