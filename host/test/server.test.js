@@ -8,7 +8,7 @@ import { createApprovals } from '../lib/approvals.js'
 import { createBroadcaster } from '../lib/events.js'
 import { createAuth } from '../lib/auth.js'
 import { createDefaultState } from '../lib/state.js'
-import { createGroup } from '../lib/group.js'
+import { createGroup, hashToken } from '../lib/group.js'
 import { createLogSink } from '../lib/logs.js'
 
 /**
@@ -214,6 +214,39 @@ async function boot(options = {}) {
 
 function authHeaders(token) {
   return { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+}
+
+/**
+ * 把自己伪装成组内另一台机器。
+ *
+ * 0.9.23 起组凭据是"一成员一凭据"：入站校验只认 peers[].tokenHash（本机自留的 selfTokenHash
+ * **不再**是候选，否则每个 peer 手里那把出站凭据就成了永久通行证）。所以这里必须真的
+ * 写一条 peer 摘要，而不是像以前那样只塞一个明文 secret。
+ */
+function joinAsPeer(app, token = 'dshp_peer') {
+  app.state.group = {
+    id: 'grp_1',
+    name: 'g',
+    createdAt: new Date().toISOString(),
+    selfToken: 'dshp_self',
+    selfTokenHash: hashToken('dshp_self'),
+    ownerDeviceId: null
+  }
+  app.state.peers = [
+    {
+      deviceId: 'HOSTB',
+      name: 'PC-B',
+      baseUrl: 'http://127.0.0.1:1',
+      groupId: 'grp_1',
+      version: null,
+      collabRoot: null,
+      collabWorkspaceId: null,
+      tokenHash: hashToken(token),
+      addedAt: new Date().toISOString(),
+      lastSeenAt: null
+    }
+  ]
+  return { authorization: `Bearer ${token}` }
 }
 
 test('serves health and loopback setup API, no standalone control page', async () => {
@@ -915,10 +948,9 @@ test('joins a group from the panel with an address that has no scheme', async ()
 test('lets a group peer drive the phone API but keeps it out of the event stream', async () => {
   const app = await boot()
   try {
-    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
     // SEC-02：Peer 的资源边界是协作工作区；没配就是"拒绝"，所以这里必须先配上。
     app.state.settings.collabRoot = 'F:\\work'
-    const peerHeaders = { authorization: 'Bearer dshg_test' }
+    const peerHeaders = joinAsPeer(app)
 
     const list = await fetch(`${app.base}/api/sessions`, { headers: peerHeaders })
     assert.equal(list.status, 200)
@@ -942,9 +974,9 @@ test('lets a group peer drive the phone API but keeps it out of the event stream
 test('keeps peer sessions inside the collab workspace', async () => {
   const app = await boot()
   try {
-    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
     app.state.settings.collabRoot = 'F:\\work'
-    const peerHeaders = { authorization: 'Bearer dshg_test', 'content-type': 'application/json' }
+    joinAsPeer(app)
+    const peerHeaders = { authorization: 'Bearer dshp_peer', 'content-type': 'application/json' }
 
     const outside = await fetch(`${app.base}/api/sessions`, {
       method: 'POST',
@@ -985,10 +1017,10 @@ test('keeps peer sessions inside the collab workspace', async () => {
 test('refuses peer access to sessions outside the collab workspace on every session route', async () => {
   const app = await boot()
   try {
-    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
+    joinAsPeer(app)
     // 协作根设在别处：harness 里的 s1 / s0 都在 F:\work，因此对 Peer 全部越界。
     app.state.settings.collabRoot = 'F:\\shared'
-    const headers = { authorization: 'Bearer dshg_test', 'content-type': 'application/json' }
+    const headers = { authorization: 'Bearer dshp_peer', 'content-type': 'application/json' }
     const expect403 = async (label, path, init = {}) => {
       const response = await fetch(`${app.base}${path}`, { ...init, headers: { ...headers, ...(init.headers ?? {}) } })
       assert.equal(response.status, 403, `${label} 应该 403，实际 ${response.status}`)
@@ -1045,8 +1077,7 @@ test('refuses peer access to sessions outside the collab workspace on every sess
 test('denies group peers everything when no collab workspace is configured', async () => {
   const app = await boot()
   try {
-    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
-    const headers = { authorization: 'Bearer dshg_test', 'content-type': 'application/json' }
+    const headers = { ...joinAsPeer(app), 'content-type': 'application/json' }
 
     // 列表不是 403 而是过滤为空：既不泄露"有哪些会话"，也不给探针式错误码。
     const list = await (await fetch(`${app.base}/api/sessions`, { headers })).json()
@@ -1083,10 +1114,10 @@ test('lists and serves artifacts only inside the requested workspace', async () 
     writeFileSync(join(root, 'design', 'robot.png'), 'png-bytes')
     writeFileSync(join(root, 'notes.txt'), 'hello')
     writeFileSync(join(outside, 'secret.txt'), 'nope')
-    app.state.group = { id: 'grp_1', name: 'g', secret: 'dshg_test', createdAt: new Date().toISOString() }
+    joinAsPeer(app)
     // 协作根就是这份临时目录：根内可读，根外必须 403（0.9.21 之前没配根等于全开）。
     app.state.settings.collabRoot = root
-    const headers = { authorization: 'Bearer dshg_test' }
+    const headers = { authorization: 'Bearer dshp_peer' }
 
     const listed = await (await fetch(`${app.base}/api/collab/files?cwd=${encodeURIComponent(root)}&since=0`, { headers })).json()
     const names = listed.files.map((file) => file.rel).sort()
@@ -1352,7 +1383,23 @@ test('group/hello accepts only the group secret, never a device token', async ()
       body: JSON.stringify({ action: 'create', name: '设计组' })
     })
     assert.equal(created.status, 200)
-    const secret = app.state.group.selfToken
+    // 0.9.23：`/api/group/hello` 只认**成员凭据**的摘要（本机 selfToken 不再作入站候选，
+    // 否则每个 peer 手里那把出站凭据就是永久通行证）。这里造一条成员凭据当作握手方。
+    app.state.peers = [
+      {
+        deviceId: 'HOSTB',
+        name: 'PC-B',
+        baseUrl: 'http://127.0.0.1:1',
+        groupId: app.state.group.id,
+        version: null,
+        collabRoot: null,
+        collabWorkspaceId: null,
+        tokenHash: hashToken('dshp_member'),
+        addedAt: new Date().toISOString(),
+        lastSeenAt: null
+      }
+    ]
+    const secret = 'dshp_member'
 
     const anonymous = await fetch(`${app.base}/api/group/hello`, { method: 'POST' })
     assert.equal(anonymous.status, 401)
@@ -1425,6 +1472,67 @@ test('rejects an over-long image list before creating a session, and keeps the e
     assert.equal((await rejected.json()).error.code, 'prompt/too-many-images')
     // 校验失败不该留下空会话
     assert.equal(app.created.length, 0)
+  } finally {
+    await app.close()
+  }
+})
+
+test('a group peer cannot read the unconsumed invite code', async () => {
+  const app = await boot()
+  try {
+    const setup = await (await fetch(`${app.base}/api/setup/state`)).json()
+    const created = await (
+      await fetch(`${app.base}/api/setup/group`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-dsh-csrf': setup.csrf },
+        body: JSON.stringify({ action: 'create', name: '邀请码保护' })
+      })
+    ).json()
+    const code = created.invite?.code
+    assert.match(code, /^\d{6}$/)
+
+    // 造一条成员凭据（组主随后会给它发码——这里只验 Peer 读不到未使用的码）
+    app.state.peers = [
+      {
+        deviceId: 'HOSTB',
+        name: 'PC-B',
+        baseUrl: 'http://127.0.0.1:1',
+        groupId: app.state.group.id,
+        version: null,
+        collabRoot: null,
+        collabWorkspaceId: null,
+        tokenHash: hashToken('dshp_member'),
+        addedAt: new Date().toISOString(),
+        lastSeenAt: null
+      }
+    ]
+
+    const asPeer = await (await fetch(`${app.base}/api/group`, { headers: { authorization: 'Bearer dshp_member' } })).json()
+    assert.equal(asPeer.invite, null, 'Peer 不该看到未使用的邀请码：拿到就能把新机器塞进组')
+
+    const asPhone = await (await fetch(`${app.base}/api/group`, { headers: authHeaders(app.token) })).json()
+    assert.equal(asPhone.invite?.code, code, '机主仍然看得到')
+  } finally {
+    await app.close()
+  }
+})
+
+test('the host does not accept its own member credential from the network', async () => {
+  const app = await boot()
+  try {
+    joinAsPeer(app)
+    const selfToken = app.state.group.selfToken
+    // 出站心跳会把 selfToken 发给每个 peer；如果本机也认它，每个 peer 就都握着一把永久通行证。
+    const hello = await fetch(`${app.base}/api/group/hello`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${selfToken}` }
+    })
+    assert.equal(hello.status, 401)
+
+    const sessions = await fetch(`${app.base}/api/sessions`, {
+      headers: { authorization: `Bearer ${selfToken}` }
+    })
+    assert.equal(sessions.status, 401)
   } finally {
     await app.close()
   }

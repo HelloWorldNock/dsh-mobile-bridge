@@ -107,8 +107,8 @@ test('joins a remote group and adopts its peers', async () => {
   const hostZ = state.peers.find((peer) => peer.deviceId === 'HOSTZ')
   assert.equal(hostZ.collabRoot, 'D:\\collab')
   assert.equal(hostZ.collabWorkspaceId, 'wz')
-  assert.equal(group.secretMatches('dshg_remote'), true)
-  assert.equal(group.secretMatches('nope'), false)
+  // 0.9.23 起本机 selfToken 不再是入站候选（它会被发给每个 peer，认它就等于发永久通行证）。
+  assert.equal(group.secretMatches('dshg_remote'), false, '本机凭据不能作为入站凭据')
   assert.equal(snapshot.peers.length, 2)
   assert.ok(saves.length > 0)
 })
@@ -225,7 +225,7 @@ test('accepts only known member credentials and drops them when the peer is remo
     '10.0.0.2'
   )
 
-  assert.equal(group.tokenMatches(state.group.selfToken), true, '本机凭据可用')
+  assert.equal(group.tokenMatches(state.group.selfToken), false, '本机凭据不作为入站凭据')
   assert.equal(group.tokenMatches(joined.token), true, '成员凭据可用')
   assert.equal(group.tokenMatches('dshp_wrong'), false)
   assert.equal(group.tokenMatches(''), false)
@@ -264,4 +264,40 @@ test('heartbeat sends the host credential and learns member hashes', async () =>
   assert.equal(sent[0].authorization, `Bearer ${state.group.selfToken}`, '出站用本机成员凭据')
   assert.equal(state.peers[0].tokenHash, 'hash-b', '学到对端摘要')
   assert.equal(group.members().some((member) => member.tokenHash === 'self-hash-should-be-ignored'), false)
+})
+
+test('ignores member hashes claimed on behalf of a third party by a non-owner', async () => {
+  // 任何成员都能在响应里替别人写一条摘要，若照单全收就等于：被移出组的成员可以预埋一把
+  // 自己掌握的凭据，撤销失效；或把任意机器的凭据"提"进组。
+  const fetchImpl = async (url) => {
+    // 问到 HOSTB 时它替 HOSTC 声明；问到 HOSTC 时它只声明自己。
+    if (String(url).includes('10.0.0.2')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          deviceId: 'HOSTB',
+          peers: [],
+          members: [
+            { deviceId: 'HOSTB', tokenHash: 'hash-b' },
+            { deviceId: 'HOSTC', tokenHash: 'claimed-by-b' }
+          ]
+        })
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ deviceId: 'HOSTC', peers: [], members: [{ deviceId: 'HOSTC', tokenHash: 'self-c' }] })
+    }
+  }
+  const { state, group } = harness({ fetchImpl })
+  group.create({})
+  group.upsertPeer({ deviceId: 'HOSTB', name: 'B', baseUrl: 'http://10.0.0.2:48123' })
+  group.upsertPeer({ deviceId: 'HOSTC', name: 'C', baseUrl: 'http://10.0.0.3:48123' })
+
+  await group.refresh()
+
+  assert.equal(state.peers.find((peer) => peer.deviceId === 'HOSTB').tokenHash, 'hash-b', '对方声明自己：接受')
+  assert.equal(state.peers.find((peer) => peer.deviceId === 'HOSTC').tokenHash, 'self-c', '自声明被接受，但第三方那次没覆盖成 claimed-by-b')
 })

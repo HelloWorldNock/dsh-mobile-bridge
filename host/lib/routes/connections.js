@@ -97,8 +97,12 @@ export function createConnectionRoutes(api) {
     const isPeer = identity?.kind === 'peer'
 
     if (method === 'GET' && path === '/api/group') {
+      const snapshot = api.group?.snapshot?.() ?? { group: null, peers: [], invite: null }
       api.sendJson(res, 200, {
-        ...(api.group?.snapshot?.() ?? { group: null, peers: [], invite: null }),
+        ...snapshot,
+        // 邀请码是"往组里放一台新机器"的凭据：只有机主能看。否则刚给 peer 加了
+        // assertOwnerOnly 的 /api/group/invite 可以绕过——读一次 GET /api/group 就拿到了。
+        invite: identity.kind === 'peer' ? null : snapshot.invite,
         collabRoot: api.collabRoot()
       })
       return true

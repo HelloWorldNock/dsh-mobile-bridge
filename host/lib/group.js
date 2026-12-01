@@ -376,9 +376,9 @@ export function createGroup({
     if (typeof token !== 'string' || token === '') return false
     const digest = hashToken(token)
     const candidates = new Set()
-    if (typeof state.group.selfTokenHash === 'string' && state.group.selfTokenHash !== '') {
-      candidates.add(state.group.selfTokenHash)
-    }
+    // 注意：**不**把本机 selfTokenHash 放进候选集。出站心跳会把 selfToken 发给每个 peer，
+    // 一旦本机又接受它，任何 peer（以及抓包的人）就握着一把"永久通行证"，
+    // removePeer 也撤不掉（那删的是对方自己的摘要）。本机从不给自己发请求，没有它也不影响。
     if (typeof state.group.legacySecretHash === 'string' && state.group.legacySecretHash !== '') {
       candidates.add(state.group.legacySecretHash)
     }
@@ -445,6 +445,12 @@ export function createGroup({
           for (const member of Array.isArray(payload?.members) ? payload.members : []) {
             if (typeof member?.deviceId !== 'string' || typeof member?.tokenHash !== 'string') continue
             if (member.deviceId === state.deviceId) continue
+            // 只接受两种声明：对方说自己（member.deviceId === peer.deviceId），
+            // 或**组主**说别人（ownerDeviceId === peer.deviceId）。否则任何成员都能替第三方
+            // 预埋一把自己掌握的摘要，撤销就该失效了。
+            const selfClaim = member.deviceId === peer.deviceId
+            const ownerClaim = typeof state.group.ownerDeviceId === 'string' && state.group.ownerDeviceId === peer.deviceId
+            if (!selfClaim && !ownerClaim) continue
             const known = state.peers.find((item) => item.deviceId === member.deviceId)
             if (known !== undefined) known.tokenHash = member.tokenHash
           }
