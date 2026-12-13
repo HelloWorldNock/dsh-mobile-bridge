@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-bridge",
-  "version": "0.9.24",
+  "version": "0.9.25",
   "description": "LAN and Tailscale bridge that lets an Android phone drive DeepSeek Harness sessions: list tasks, prompt, approve tools, review plans and receive notifications. Ships an embedded tailnet node (tailscale.com/tsnet), so the PC needs no Tailscale client.",
   "license": "MIT",
   "type": "module",
@@ -47,7 +47,7 @@
   },
   "engines": {
     "node": "^22.15.0 || >=24.0.0",
-    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+    "dsh": "^0.3.0-rc.1"
   },
   "scripts": {
     "check": "node scripts/check.mjs",

@@ -659,10 +659,15 @@ window.__ModuleLoader__.load({
       return h("div", { className: "dmb-embedded" }, h(PanelBody, { embedded: true }))
     }
 
-    function SafeSettingsCard(props) {
-      // settings.plugins.tab 会为每个 tab 渲染一次 slot，并传入 { only: 该 tab 的 id }。
-      const only = props?.only
-      if (typeof only === "string" && only !== "dsh-mobile-bridge") return null
+    /**
+     * 设置页条目（`settings.section`）的内容。
+     *
+     * 0.2.x 的 `settings.plugins.tab` 是「每个 tab 都渲染一次、由组件按 `only` 过滤」，
+     * 0.3.0-rc.1 起改成 `settings.section`：slot 自己按 id 分发，本组件只会收到自己
+     * 那一条，外加上下文给的 `close()`（离开设置，或在插件页返回上一级）。所以这里
+     * 不再需要过滤，也不需要理会 `close`——面板本身没有跳转动作。
+     */
+    function SafeSettingsCard() {
       return h(Guard, { fallback: (error) => h(ErrorPanel, { error }) }, h(SettingsCard))
     }
 
@@ -679,16 +684,17 @@ window.__ModuleLoader__.load({
           SafeSidebarAction,
         ),
       )
-      // 0.2.x 的「设置 → 内置插件」列表里，单插件视图是 settings.plugins.tab；
-      // 旧的 settings.plugin.item 已经没有声明者了。
-      ctx.slots.inject("settings.plugins.tab", () =>
+      // 0.2.2-rc.3 删掉了「设置 → 内置插件」和 settings.plugins.tab；
+      // 插件自己的设置页改为 settings.section 条目（外壳用 settings.section.view Factory
+      // 渲染）。设置导航里有一页；插件页上 bundle 那一行也会认领它（行模块名 == 注册包名，
+      // 且该行没有 plugins.row.config），所以两处入口都来自这一处注册。
+      ctx.slots.inject("settings.section", () =>
         ctx.slots.register(
           {
-            name: "settings.plugins.tab",
+            name: "settings.section",
             id: "dsh-mobile-bridge",
             order: 50,
-            label: "dsh-mobile-bridge",
-            inject: (props) => ({ only: props?.only ?? null }),
+            label: "手机远控",
           },
           SafeSettingsCard,
         ),

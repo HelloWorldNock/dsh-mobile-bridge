@@ -2,7 +2,7 @@
 
 在同一局域网内，用 Android 手机操作 DeepSeek Harness（DSH）的 host 插件。
 
-插件随 profile 启动，自己在 `0.0.0.0:48123` 上开一个只走局域网的桥接端口（UDP `48124` 做设备发现），手机连上来后可以浏览会话、发 prompt（可附最多 4 张图片）、审批工具调用、审阅计划、收通知。DSH 侧没有独立网页，控制端是侧栏底部的「手机远控」按钮和 设置 → 插件 里的卡片；手机端 App 仓库内 `android/`。
+插件随 profile 启动，自己在 `0.0.0.0:48123` 上开一个只走局域网的桥接端口（UDP `48124` 做设备发现），手机连上来后可以浏览会话、发 prompt（可附最多 4 张图片）、审批工具调用、审阅计划、收通知。DSH 侧没有独立网页，控制端是侧栏底部的「手机远控」按钮，以及设置里的一页「手机远控」（`settings.section`）；在插件页里本插件那一行（`mobile-bridge`）的「配置」打开的是同一页。手机端 App 仓库内 `android/`。
 
 ## 安装
 
@@ -70,7 +70,7 @@ powershell -NoProfile -File ..\tools\pack-plugin.ps1   # 产物写到仓库根 d
 
 脚本在 `host/` 下跑一次 `npm pack --json`，并做三件事：图标超过 256 KiB 直接失败、检查 `files` 是否收进 `locale` 和 `icon.png`、核对 tgz 里是否真有 `lib/index.js`、`lib/client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.png`、`LICENSE`。当前产物 `dsh-mobile-bridge-0.3.0.tgz` 约 140 KB / 18 个文件，图标 109 KB。
 
-插件在市场里的卡片信息来自 `locale/zh.json`、`locale/en.json` 的 `meta.title` / `meta.description`，图标走 `exports["./icon"]` → `icon.png`，两者都在 `files` 里，安装后即可被市场读到。`engines.dsh` 声明为 `>=0.2.1-rc.2 <0.3.0-0`，避免装进不兼容的宿主。
+插件在市场里的卡片信息来自 `locale/zh.json`、`locale/en.json` 的 `meta.title` / `meta.description`，图标走 `exports["./icon"]` → `icon.png`，两者都在 `files` 里，安装后即可被市场读到。`engines.dsh` 声明为 `^0.3.0-rc.1`（接受 0.3.0-rc.1 / 0.3.0 / 0.3.x，拒绝 0.4.0），避免装进不兼容的宿主。
 
 市场条目在仓库 `contrib/`：`awesome-dsh-plugin/dsh-mobile-bridge.yml` 提 PR 用，`dshmarket/plugins.json` 给私有目录用，发布前把 `OWNER` / `REPO` 换成真实仓库并让 `tarball` 指向 GitHub Release。
 

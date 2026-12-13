@@ -220,17 +220,20 @@ test('SidebarAction renders the footer button', () => {
   assert.match(text, /手机远控/)
 })
 
-test('SettingsCard respects the settings.plugins.tab filter', () => {
+test('SettingsCard renders the settings.section entry', () => {
   const { fakeWindow, react } = loadBundle()
   const { SafeSettingsCard } = fakeWindow.__DMB_TEST__
   react.reset()
 
-  // 别的插件的 tab：必须渲染成 null，不能抢别人的位置
-  assert.equal(react.render(SafeSettingsCard, { only: 'other-plugin' }), null)
-  // 自己的 tab：返回元素树
-  react.reset()
-  const tree = react.render(SafeSettingsCard, { only: 'dsh-mobile-bridge' })
+  // 0.3.0-rc.1 的 settings.section 由 slot 自己按 id 分发，组件不再看 `only`；
+  // 外壳只额外给一个 `close()`（离开设置 / 插件页返回上一级），面板用不到它。
+  let closed = 0
+  const tree = react.render(SafeSettingsCard, { close: () => { closed += 1 } })
   assert.ok(tree !== null && typeof tree === 'object')
+  assert.equal(closed, 0)
+  // 传了别的形状（例如遗留的 only）也必须照常渲染，不能再被过滤成 null。
+  react.reset()
+  assert.ok(react.render(SafeSettingsCard, { only: 'other-plugin' }) !== null)
 })
 
 

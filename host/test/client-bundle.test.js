@@ -129,7 +129,8 @@ test('the bundle loads like the DSH loader does and registers both slots', () =>
     }
   }
   exported.apply(ctx)
-  assert.deepEqual(injections, ['sidebar.footer.action', 'settings.plugins.tab'])
+  // 0.3.0-rc.1：settings.plugins.tab 已随「设置 → 内置插件」删除，改为 settings.section 条目。
+  assert.deepEqual(injections, ['sidebar.footer.action', 'settings.section'])
   assert.equal(registrations.length, 2)
   // 两个插槽各自带后缀的 id，组件都必须传进去。
   assert.deepEqual(
