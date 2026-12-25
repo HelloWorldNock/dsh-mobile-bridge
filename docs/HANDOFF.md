@@ -56,7 +56,7 @@ Start-Process "D:\Program Files\DeepSeek Harness\DeepSeek Harness.exe"
 
 ## 5. 运行环境与外部依赖
 
-- **宿主**：DSH Desktop，本机 `D:\Program Files\DeepSeek Harness\`，内置 node v24.21.0；插件声明 `engines.dsh = "^0.3.0-rc.1"`，当前宿主是 0.3.0-rc.1（0.9.25 起；此前是 `>=0.2.1-rc.2 <0.3.0-0`/0.2.x，设置卡片也从已删除的 `settings.plugins.tab` 迁到 `settings.section`）。
+- **宿主**：DSH Desktop，本机 `D:\Program Files\DeepSeek Harness\`，内置 node v24.22.3；插件声明 `engines.dsh = "^0.3.0-rc.1"`（覆盖 0.3.0-rc.1 至 0.3.x，0.4.0 起不接受），当前宿主是 **0.3.0-rc.5**。0.9.25 只按 0.3.0-rc.1 适配并发布，2026-12-25 在 rc.5 上复测通过、未改代码与版本号，记录见 [VERIFICATION-0.3.0-rc.5.md](VERIFICATION-0.3.0-rc.5.md)。（此前是 `>=0.2.1-rc.2 <0.3.0-0`/0.2.x，设置卡片也从已删除的 `settings.plugins.tab` 迁到 `settings.section`。）
 - **端口**：`48123/tcp` 桥接、`48124/udp` 发现、`48126/udp` 宿主机发现中继（仅 NAT 虚拟机场景）。
 - **工具链**：`.toolchain/`（JDK17、android-sdk、gradle-8.9、go、go-home、gradle-home），由 `tools/setup-toolchain.ps1` 从清华镜像拉取，约 2.7 GB，不入库。
 - **代理**：本机 `HTTPS_PROXY=http://127.0.0.1:17890`；但 `tools/publish-github.ps1` 默认走 `127.0.0.1:7890`，发布时要显式 `-Proxy $env:HTTPS_PROXY`，否则连不上 GitHub（`tools/device-login.ps1` 同理）。
